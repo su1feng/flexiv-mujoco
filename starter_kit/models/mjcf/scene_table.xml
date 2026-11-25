@@ -1,0 +1,93 @@
+<!--
+  Custom Rizon4 workcell scene (table + hex bolt/nut).
+
+  The include file="flexiv_rizon4.xml" is a placeholder replaced at load time by
+  sim_bridges/rizon_mujoco_bridge.py with the torque (-+GN01) generated robot MJCF.
+
+  Mesh paths hex_bolt.stl / hex_nut.stl are resolved under models/ when the scene
+  is generated (see load_torque_scene).
+-->
+<mujoco model="flexiv scene">
+  <include file="flexiv_rizon4.xml"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="120" elevation="-10"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+    <material name="steel" rgba="0.55 0.55 0.58 1" specular="0.8" shininess="0.6"/>
+    <mesh name="hex_bolt" file="hex_bolt.stl"/>
+    <mesh name="hex_nut" file="hex_nut.stl"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0.5 0 1.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" type="plane" material="groundplane" pos="0 0 -0.15"
+          contype="1" conaffinity="3"/>
+
+    <!--
+      1 m x 1 m table. Robot base stays at world origin = middle of the -X edge.
+      Home pose faces +X into the table interior (table spans x in [0, 1], y in [-0.5, 0.5]).
+    -->
+    <body name="table" pos="0.4 0 0">
+      <geom name="table_top" type="box" size="0.5 0.5 0.01" pos="0 0 -0.01"
+            rgba="0.08 0.16 0.40 1" contype="1" conaffinity="3"/>
+      <geom name="table_leg_1" type="box" size="0.05 0.05 0.075" pos="-0.45 -0.45 -0.075"
+            rgba="0.08 0.16 0.40 1" contype="1" conaffinity="3"/>
+      <geom name="table_leg_2" type="box" size="0.05 0.05 0.075" pos="-0.45 0.45 -0.075"
+            rgba="0.08 0.16 0.40 1" contype="1" conaffinity="3"/>
+      <geom name="table_leg_3" type="box" size="0.05 0.05 0.075" pos="0.45 -0.45 -0.075"
+            rgba="0.08 0.16 0.40 1" contype="1" conaffinity="3"/>
+      <geom name="table_leg_4" type="box" size="0.05 0.05 0.075" pos="0.45 0.45 -0.075"
+            rgba="0.08 0.16 0.40 1" contype="1" conaffinity="3"/>
+    </body>
+
+    <!-- Bolt: free body (pickable). STL long axis is Z; rotate 90 deg about X to lay flat.
+         contype=2 / conaffinity=2: collides with world (affinity bit1) but not gripper (affinity=1). -->
+    <body name="hex_bolt" pos="0.40 0.30 0.0104" euler="1.57079632679 0 0">
+      <freejoint name="hex_bolt_free"/>
+      <geom name="bolt" type="mesh" mesh="hex_bolt" material="steel"
+            density="7800" friction="1.2 0.05 0.001"
+            contype="2" conaffinity="2"/>
+    </body>
+
+    <!-- Workpiece block with fixed nut on top (not pickable). -->
+    <body name="workpiece" pos="0.45 -0.30 0.02">
+      <geom name="workpiece_block" type="box" size="0.04 0.04 0.02"
+            rgba="0.72 0.55 0.28 1" contype="1" conaffinity="3"/>
+      <!-- Nut: visual mesh + hollow collision (6 boxes in nut body frame).
+           build_scene.randomize_nut_pose() only rewrites this body's pos/euler;
+           nut_visual / nut_col_* move with it — keep them as children here. -->
+      <body name="hex_nut" pos="0 0 0.025">
+        <geom name="nut_visual" type="mesh" mesh="hex_nut" material="steel"
+              contype="0" conaffinity="0"/>
+        <!-- Hollow hex walls: inner flat-to-flat Ø19 mm (matches STL aperture).
+             Centers at apothem+half_thickness; angles at flat midpoints (+30°). -->
+        <geom name="nut_col_0" type="box" size="0.00055 0.00603 0.005"
+              pos="0.008704 0.005025 0" euler="0 0 0.523599"
+              contype="1" conaffinity="3" friction="1.2 0.05 0.001"/>
+        <geom name="nut_col_1" type="box" size="0.00055 0.00603 0.005"
+              pos="0 0.01005 0" euler="0 0 1.570796"
+              contype="1" conaffinity="3" friction="1.2 0.05 0.001"/>
+        <geom name="nut_col_2" type="box" size="0.00055 0.00603 0.005"
+              pos="-0.008704 0.005025 0" euler="0 0 2.617994"
+              contype="1" conaffinity="3" friction="1.2 0.05 0.001"/>
+        <geom name="nut_col_3" type="box" size="0.00055 0.00603 0.005"
+              pos="-0.008704 -0.005025 0" euler="0 0 3.665191"
+              contype="1" conaffinity="3" friction="1.2 0.05 0.001"/>
+        <geom name="nut_col_4" type="box" size="0.00055 0.00603 0.005"
+              pos="0 -0.01005 0" euler="0 0 4.712389"
+              contype="1" conaffinity="3" friction="1.2 0.05 0.001"/>
+        <geom name="nut_col_5" type="box" size="0.00055 0.00603 0.005"
+              pos="0.008704 -0.005025 0" euler="0 0 5.759587"
+              contype="1" conaffinity="3" friction="1.2 0.05 0.001"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

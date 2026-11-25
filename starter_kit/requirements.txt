@@ -1,0 +1,10 @@
+# MuJoCo bridge + RDK (pinned to the exam's required versions)
+numpy
+mujoco
+spdlog
+rich
+
+# Flexiv RDK — MUST be 1.9.3 for this exam
+flexivrdk==1.9.3
+# Sim Plugin glue between MuJoCo and Elements Studio (external-physics engine)
+flexivsimplugin==1.3.0

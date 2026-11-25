@@ -1,0 +1,15 @@
+.venv/
+compressed-package/
+*.zip
+
+FlexivElementsStudio/
+run_FlexivElements.sh
+
+__pycache__/
+*.pyc
+MUJOCO_LOG.TXT
+starter_kit/.runtime/
+starter_kit/models/generated/
+
+logs/
+*.log
