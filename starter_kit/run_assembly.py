@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+
+from assembly import stages
+from assembly.session import Session, StageError
+
+STAGES = ["prepare", "grasp", "carry", "locate", "insert", "release"]
+ROOT = Path(__file__).resolve().parent
+
+
+def setup_logging() -> Path:
+    log_dir = ROOT / "logs"
+    log_dir.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    path = log_dir / ("assembly_%s.log" % stamp)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[logging.StreamHandler(), logging.FileHandler(path)],
+    )
+    return path
+
+
+def run(session: Session, until: str, attempts: int) -> dict:
+    results = {}
+    log = logging.getLogger("assembly")
+
+    def stage(name, func, *args):
+        log.info("===== stage %s =====", name)
+        started = time.time()
+        results[name] = func(session, *args)
+        results[name]["wall_s"] = round(time.time() - started, 1)
+        log.info("stage %s done: %s", name, results[name])
+
+    for name in ("prepare", "grasp", "carry"):
+        stage(name, getattr(stages, name))
+        if until == name:
+            return results
+    for attempt in range(1, attempts + 1):
+        try:
+            stage("locate", stages.locate_nut)
+            if until == "locate":
+                return results
+            stage("insert", stages.insert, np.array(results["locate"]["center"]))
+            break
+        except StageError as exc:
+            log.error("attempt %d failed: %s", attempt, exc)
+            results["attempt_%d_error" % attempt] = str(exc)
+            if attempt == attempts:
+                raise
+            session.retreat_up()
+            stages.rehover(session)
+    if until == "insert":
+        return results
+    stage("release", stages.release, results["carry"]["fz_loaded"])
+    return results
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("robot_sn")
+    parser.add_argument("--until", choices=STAGES, default="release")
+    parser.add_argument("--attempts", type=int, default=2)
+    args = parser.parse_args()
+
+    log_path = setup_logging()
+    log = logging.getLogger("assembly")
+    session = Session(args.robot_sn)
+    results = {}
+    try:
+        session.connect()
+        results = run(session, args.until, args.attempts)
+        log.info("RESULT: %s", json.dumps(results, ensure_ascii=False))
+    except Exception:
+        log.exception("assembly aborted")
+        try:
+            session.retreat_up()
+        except Exception as exc:
+            log.error("retreat after abort failed: %s", exc)
+        raise
+    finally:
+        session.shutdown()
+        log.info("log written to %s", log_path)
+
+
+if __name__ == "__main__":
+    main()
