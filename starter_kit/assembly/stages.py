@@ -15,6 +15,7 @@ log = logging.getLogger("assembly")
 # Release weight check, in newtons of |fz_loaded - fz_unloaded|: below the first value the
 # bolt is still hanging on the gripper. The other bounds are in config.py.
 STILL_LOADED_DELTA_N = 0.5
+CONTACT_CONFIRM_HITS = 3
 
 
 def prepare(s: Session) -> dict:
@@ -43,9 +44,13 @@ def carry(s: Session) -> dict:
     s.move_l(snap.pos, C.R_CARRY, vel=0.05)
     s.move_l([C.NUT_NOMINAL_XY[0], C.NUT_NOMINAL_XY[1], C.HOVER_Z], C.R_CARRY, vel=0.1)
     s.require_bolt()
-    fz_loaded = _mean_fz(s)
-    log.info("loaded fz at hover = %.3f N", fz_loaded)
-    return {"hover_z": C.HOVER_Z, "fz_loaded": round(fz_loaded, 4)}
+    reading = _stable_fz(s)
+    log.info("loaded fz at hover = %.4f N, std %.4f N, waited %.1f s", reading["mean"], reading["std"], reading["wait_s"])
+    return {
+        "hover_z": C.HOVER_Z,
+        "fz_loaded": float("%.4f" % reading["mean"]),
+        "fz_loaded_std": float("%.4f" % reading["std"]),
+    }
 
 
 def _probe(s: Session, start_xy: np.ndarray, direction: np.ndarray) -> np.ndarray:
@@ -63,7 +68,7 @@ def _probe(s: Session, start_xy: np.ndarray, direction: np.ndarray) -> np.ndarra
                 raise StageError("probe found no contact within %.0f mm" % (C.PROBE_MAX_TRAVEL * 1e3))
             push = -float((snap.wrench[:2] - s.base[:2]) @ direction)
             hits = hits + 1 if push > C.PROBE_PUSH_N else 0
-            if hits >= 3:
+            if hits >= CONTACT_CONFIRM_HITS:
                 contact = snap.pos.copy()
                 break
             target = [
@@ -99,7 +104,7 @@ def locate_nut(s: Session) -> dict:
     offset = center - C.NUT_NOMINAL_XY
     log.info("nut center = %s (offset from nominal [mm] = %s)", center.round(5), (offset * 1e3).round(2))
     if np.linalg.norm(offset) > 0.004:
-        raise StageError("nut center offset %.1f mm exceeds the expected 2 mm range" % (np.linalg.norm(offset) * 1e3))
+        raise StageError("nut center offset %.1f mm exceeds the 4 mm limit" % (np.linalg.norm(offset) * 1e3))
     return {
         "center": [float(v) for v in center],
         "offset_mm": [round(float(v) * 1e3, 3) for v in offset],
@@ -120,7 +125,7 @@ def _descend_to_contact(s: Session, xy, quat) -> tuple[float, bool]:
         fz = float(snap.wrench[2] - s.base[2])
         slowed = snap.vel[2] > -0.5 * C.DESCENT_VEL
         hits = hits + 1 if (fz > C.CONTACT_N and slowed) else 0
-        if hits >= 3:
+        if hits >= CONTACT_CONFIRM_HITS:
             if abs(z - C.Z_CONTACT_EXPECTED) > C.CONTACT_Z_TOLERANCE:
                 raise StageError(
                     "contact at z=%.4f, expected %.4f" % (z, C.Z_CONTACT_EXPECTED)
@@ -230,23 +235,49 @@ def insert(s: Session, center: np.ndarray) -> dict:
     return result
 
 
-def _mean_fz(s: Session) -> float:
-    """Mean world-z external wrench over RELEASE_HOLD_S while the arm stands still."""
-    samples = [float(snap.wrench[2]) for snap, _ in s.sim_loop(C.RELEASE_HOLD_S)]
-    return float(np.mean(samples))
+def _stable_fz(s: Session) -> dict:
+    """Read the world-z wrench only after its 1.5 s window has become quiet.
+
+    A force-control -> primitive transition can leave a large moving wrench transient. Both
+    loaded and unloaded readings use the same settle/hold/std rule so the weight step is not
+    taken while the estimator is still oscillating.
+    """
+    samples = []
+    for snap, elapsed in s.sim_loop(C.WEIGHT_MAX_WAIT_S):
+        samples.append((elapsed, float(snap.wrench[2]), float(np.linalg.norm(snap.vel[:3]))))
+        if elapsed < C.WEIGHT_SETTLE_MIN_S:
+            continue
+        window = [(fz, vel) for sample_time, fz, vel in samples if sample_time >= elapsed - C.RELEASE_HOLD_S]
+        fz_window = [value for value, _ in window]
+        std = float(np.std(fz_window))
+        if std <= C.WEIGHT_STD_MAX_N:
+            return {
+                "mean": float(np.mean(fz_window)),
+                "std": std,
+                "wait_s": float(elapsed),
+                "tcp_vel_std": float(np.std([vel for _, vel in window])),
+            }
+    tail = samples[-max(1, int(C.RELEASE_HOLD_S / C.LOOP_DT)):]
+    mean = float(np.mean([value for _, value, _ in tail])) if tail else 0.0
+    std = float(np.std([value for _, value, _ in tail])) if tail else 0.0
+    wait_s = float(tail[-1][0]) if tail else C.WEIGHT_MAX_WAIT_S
+    raise StageError(
+        "wrench reading did not stabilize in %.1f s: mean=%.4f N, std=%.4f N, tcp_vel_std=%.4f m/s"
+        % (wait_s, mean, std, float(np.std([vel for _, _, vel in tail])) if tail else 0.0)
+    )
 
 
-def _weight_check(s: Session, fz_loaded: float | None) -> dict:
+def _weight_check(s: Session, fz_loaded: float | None, fz_loaded_std: float | None = None) -> dict:
     """Decide from the wrench step whether the bolt stayed in the nut.
 
-    The bolt is not part of the tool model, so while it hangs on the gripper it adds about
-    BOLT_WEIGHT_N to the world-z wrench. Loaded and unloaded are raw means taken in the
-    same orientation, so the step does not depend on the sign convention.
+    The bolt is not part of the tool model, so while it hangs on the gripper it changes the
+    world-z wrench by about BOLT_WEIGHT_N. Both readings are taken after the wrench is quiet;
+    the 2026-11-29 diagnostics show a near-constant +1.74 N unloaded bias, independent of
+    pose, yaw, and gripper width.
 
     The bounds are one-sided. The bolt can only add weight, so the lower bound stays tight.
-    The upper one is twice the bolt weight: in the simulator the wrench read after letting go
-    overshoots the bolt weight by up to about 0.9 N (steps of 1.58, 2.62 and 2.54 N on seeds
-    1-3), which the former upper bound of BOLT_WEIGHT_N + BOLT_WEIGHT_TOL_N rejected.
+    Same-state diagnostics give steps of 1.6678 to 1.7495 N, so both bounds stay tied to the
+    bolt weight and there is no need to allow an unsettled reading offset.
     """
     skipped = {"fz_loaded": None, "fz_unloaded": None, "delta_n": None, "weight_ok": None}
     if not C.VERIFY_WEIGHT_ENABLED:
@@ -255,10 +286,19 @@ def _weight_check(s: Session, fz_loaded: float | None) -> dict:
     if fz_loaded is None:
         log.warning("release weight check skipped: no loaded wrench was passed in")
         return skipped
-    fz_unloaded = _mean_fz(s)
+    reading = _stable_fz(s)
+    fz_unloaded = reading["mean"]
     delta = float(fz_loaded) - fz_unloaded
     weight = abs(delta)
-    numbers = "fz_loaded=%.3f fz_unloaded=%.3f delta=%+.3f N" % (fz_loaded, fz_unloaded, delta)
+    numbers = (
+        "fz_loaded=%.4f N (std %s), fz_unloaded=%.4f N (std %.4f), delta=%+.4f N, "
+        "wait=%.1f s, tcp_vel_std=%.4f m/s"
+        % (
+            float(fz_loaded),
+            "n/a" if fz_loaded_std is None else "%.4f" % float(fz_loaded_std),
+            reading["mean"], reading["std"], delta, reading["wait_s"], reading["tcp_vel_std"],
+        )
+    )
     log.info("release weight check: %s", numbers)
     if weight < STILL_LOADED_DELTA_N:
         raise StageError("bolt still on the gripper after release (%s)" % numbers)
@@ -270,14 +310,15 @@ def _weight_check(s: Session, fz_loaded: float | None) -> dict:
     if weight < low:
         raise StageError("release not confirmed: wrench step below %.2f N (%s)" % (low, numbers))
     return {
-        "fz_loaded": round(float(fz_loaded), 4),
-        "fz_unloaded": round(fz_unloaded, 4),
-        "delta_n": round(delta, 4),
+        "fz_loaded": float("%.4f" % fz_loaded),
+        "fz_unloaded": float("%.4f" % fz_unloaded),
+        "delta_n": float("%.4f" % delta),
         "weight_ok": True,
+        "fz_unloaded_std": float("%.4f" % reading["std"]),
     }
 
 
-def release(s: Session, fz_loaded: float | None = None) -> dict:
+def release(s: Session, fz_loaded: float | None = None, fz_loaded_std: float | None = None) -> dict:
     """Let go of the seated bolt and leave.
 
     The order is fixed: the weld has to be gone before the gripper opens, or the fingers
@@ -297,7 +338,7 @@ def release(s: Session, fz_loaded: float | None = None) -> dict:
     else:
         exit_path = "straight_up"
     s.move_l([snap.pos[0], snap.pos[1], snap.pos[2] + C.RELEASE_EXIT_M], C.R_CARRY, vel=0.05)
-    return {"exit_path": exit_path, **_weight_check(s, fz_loaded)}
+    return {"exit_path": exit_path, **_weight_check(s, fz_loaded, fz_loaded_std)}
 
 
 def rehover(s: Session) -> dict:

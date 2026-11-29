@@ -6,9 +6,9 @@ Usage::
   cd starter_kit && python3 ../scripts/calibrate_wrench_envelope.py logs/envelope_YYYYmmdd_HHMMSS.json
 
 ``Session.shutdown()`` writes that file after a run. The script prints f_max / f_p99 /
-m_max / m_p99 for every force-control phase, recommends ``max over phases(p99) *
+m_max / m_p99 for every force-control phase, recommends ``max over phases(max(p99, f_max)) *
 ENVELOPE_MARGIN`` per axis, and compares that with the ``MAX_CONTACT_WRENCH`` currently
-in ``assembly/config.py``. A limit below ``p99 * ENVELOPE_MIN_MARGIN_OK`` would clip
+in ``assembly/config.py``. A limit below ``max(p99, f_max) * ENVELOPE_MIN_MARGIN_OK`` would clip
 normal contact: the script prints ``TOO TIGHT`` and exits with code 1. Every phase is
 listed with the stage name it was recorded under (probe, insert, ...).
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,7 @@ AXES = ("fx", "fy", "fz", "mx", "my", "mz")
 UNITS = ("N", "N", "N", "Nm", "Nm", "Nm")
 
 
-def load_phases(path: Path) -> list[dict]:
+def load_phases(path: Path) -> Iterable[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     phases = data["phases"] if isinstance(data, dict) else data
     if not phases:
@@ -76,8 +77,11 @@ def main() -> int:
             )
         )
 
-    p99 = np.array([phase["f_p99"] + phase["m_p99"] for phase in phases], dtype=float)
-    highest = p99.max(axis=0)
+    working = np.array([
+        np.maximum(phase["f_p99"] + phase["m_p99"], phase["f_max"] + phase["m_max"])
+        for phase in phases
+    ], dtype=float)
+    highest = working.max(axis=0)
     config = np.array(C.MAX_CONTACT_WRENCH, dtype=float)
     floor = highest * C.ENVELOPE_MIN_MARGIN_OK
     recommended = highest * C.ENVELOPE_MARGIN
@@ -85,15 +89,15 @@ def main() -> int:
 
     print()
     print(
-        "MAX_CONTACT_WRENCH in assembly/config.py against the highest p99 over all phases"
+        "MAX_CONTACT_WRENCH in assembly/config.py against the highest max(p99, f_max) over all phases"
     )
-    print("%-4s %-4s  %10s  %10s  %16s  %12s   verdict" % ("axis", "unit", "p99", "config", "p99 x %.1f" % C.ENVELOPE_MIN_MARGIN_OK, "recommended"))
+    print("%-4s %-4s  %10s  %10s  %16s  %12s   verdict" % ("axis", "unit", "max(p99, f_max)", "config", "peak x %.1f" % C.ENVELOPE_MIN_MARGIN_OK, "recommended"))
     for index, axis in enumerate(AXES):
         print(
             "%-4s %-4s  %10.3f  %10.3f  %16.3f  %12.3f   %s"
             % (axis, UNITS[index], highest[index], config[index], floor[index], recommended[index], "TOO TIGHT" if too_tight[index] else "ok")
         )
-    print("recommended = highest p99 x ENVELOPE_MARGIN (%.1f)" % C.ENVELOPE_MARGIN)
+    print("recommended = highest max(p99, f_max) x ENVELOPE_MARGIN (%.1f)" % C.ENVELOPE_MARGIN)
     print()
     print("MAX_CONTACT_WRENCH = [%s]" % ", ".join("%.1f" % value for value in recommended))
     if too_tight.any():
@@ -102,7 +106,7 @@ def main() -> int:
             "paste the line above into assembly/config.py" % ", ".join(AXES[i] for i in np.flatnonzero(too_tight))
         )
         return 1
-    print("MAX_CONTACT_WRENCH leaves at least %.1f x p99 on every axis" % C.ENVELOPE_MIN_MARGIN_OK)
+    print("MAX_CONTACT_WRENCH leaves at least %.1f x max(p99, f_max) on every axis" % C.ENVELOPE_MIN_MARGIN_OK)
     return 0
 
 

@@ -125,9 +125,43 @@ class GravMujocoBridge(RizonMujocoBridge):
             else:
                 self._grasp_ops.append(("detach", body_name))
 
+    def reset_free_body(self, body_name: str = "hex_bolt") -> None:
+        """Put a free-floating body back to its pose in the MJCF (thread-safe).
+
+        Applied on the next physics step, like attach/detach, so the IPC thread never
+        touches ``data``. A welded body is released first: the weld would otherwise
+        drag the robot to the reset pose.
+
+        The body is validated here, on the caller's thread, so that a bad name fails
+        the IPC request instead of the physics loop.
+        """
+        import mujoco
+
+        self._free_joint_adr(body_name)
+        with self._grasp_lock:
+            self._grasp_ops.append(("reset", body_name))
+
     @property
     def attached_bodies(self) -> tuple[str, ...]:
         return tuple(sorted(self._attached))
+
+    @property
+    def free_body_pos(self) -> dict[str, list[float]]:
+        """World positions of the free bodies, read on the caller's (IPC) thread.
+
+        Only ``xpos`` is read, which ``mj_step`` overwrites as a whole; a torn read
+        would at worst cost one sample, and the caller compares against a tolerance.
+        """
+        import mujoco
+
+        positions = {}
+        for j in range(self.model.njnt):
+            if int(self.model.jnt_type[j]) != int(mujoco.mjtJoint.mjJNT_FREE):
+                continue
+            name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)
+            body_id = int(self.model.jnt_bodyid[j])
+            positions[name or f"joint{j}"] = [float(v) for v in self.data.xpos[body_id]]
+        return positions
 
     def step_once(self) -> None:
         self._flush_grasp_ops()
@@ -138,10 +172,16 @@ class GravMujocoBridge(RizonMujocoBridge):
             ops = self._grasp_ops
             self._grasp_ops = []
         for op, name in ops:
-            if op == "attach":
-                self._do_attach(name)
-            else:
-                self._do_detach(name)
+            try:
+                if op == "attach":
+                    self._do_attach(name)
+                elif op == "reset":
+                    self._do_reset(name)
+                else:
+                    self._do_detach(name)
+            except Exception as exc:
+                # One bad op must not take the physics loop down with it.
+                self.logger.error(f"grasp op {op} {name!r} failed: {exc}")
 
     def _weld_eq_id(self, body_name: str) -> int:
         import mujoco
@@ -213,6 +253,26 @@ class GravMujocoBridge(RizonMujocoBridge):
         self.data.eq_active[eq_id] = False
         self._attached.discard(body_name)
         self.logger.info(f"Detached '{body_name}' from gripper")
+
+    def _free_joint_adr(self, body_name: str) -> tuple[int, int, int]:
+        """(qpos address, dof address, nq) of ``body_name``'s single free joint."""
+        import mujoco
+
+        body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, body_name)
+        if body_id < 0:
+            raise RuntimeError(f"Body '{body_name}' not in the MuJoCo model")
+        jnt_adr = int(self.model.body_jntadr[body_id])
+        jnt_num = int(self.model.body_jntnum[body_id])
+        if jnt_num != 1 or int(self.model.jnt_type[jnt_adr]) != int(mujoco.mjtJoint.mjJNT_FREE):
+            raise RuntimeError(f"Body '{body_name}' has no single free joint; cannot reset")
+        return int(self.model.jnt_qposadr[jnt_adr]), int(self.model.jnt_dofadr[jnt_adr]), 7
+
+    def _do_reset(self, body_name: str) -> None:
+        self._do_detach(body_name)
+        qpos_adr, dof_adr, nq = self._free_joint_adr(body_name)
+        self.data.qpos[qpos_adr : qpos_adr + 7] = self.model.qpos0[qpos_adr : qpos_adr + 7]
+        self.data.qvel[dof_adr : dof_adr + 6] = 0.0
+        self.logger.info(f"Reset '{body_name}' to its MJCF pose")
 
     def set_gripper_target(self, width_m: float, vel_mps: float | None = None) -> None:
         """GN01-style command: targetWidth [m] and optional targetVel [m/s]."""

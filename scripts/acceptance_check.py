@@ -15,12 +15,16 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SK = ROOT / "starter_kit"
 LOGS = SK / "logs"
 REPORT = ROOT / "REPORT.md"
+# 验收基线：Part 2 主体提交。A1 只统计这之后产生的日志，B 用它的 REPORT.md/config.py 做对照。
+# 不能用 HEAD 当基线：一旦提交，HEAD 时间变成“现在”，已有日志会被全部排除。
+BASELINE_COMMIT = "c237d90"
 
 _results: list[tuple[str, str, str]] = []
 
@@ -65,6 +69,7 @@ def check_a() -> None:
     print("\n=== A · Part 2 仿真收尾 ===")
     text = _report_text()
     base = _git("rev-parse", "HEAD").strip()
+    baseline_time = _commit_time(BASELINE_COMMIT)
 
     # 1. 称重窗口：放宽后（上限 3.43）至少 3 个 seed 的 release weight_ok=True
     cfg = (SK / "assembly" / "config.py").read_text(encoding="utf-8")
@@ -86,7 +91,7 @@ def check_a() -> None:
             after = []
             for p in logs:
                 # 只看基线提交之后修改的日志
-                if p.stat().st_mtime < _commit_time(base):
+                if p.stat().st_mtime < baseline_time:
                     continue
                 f = _log_result_fields(p)
                 if f.get("weight_ok") is not None:
@@ -123,18 +128,35 @@ def check_a() -> None:
                     pass
             _ok("A2 接触力限幅", f"当前 {vals}" + (f"，可追溯到 {trace}" if trace else "，但在最近 5 个 envelope json 里没找到完全匹配的数值（请人工确认来源）"))
 
-    # 3. test_wiggle 产物
+    # 3. test_wiggle 产物：按偏移角汇总各 trial 的 verdict；阶梯至少要被真正触发过一次
+    #    （VOID = 螺柱直接落孔、没有触发卡滞，是观测结果而不是失败）
     wig = sorted(LOGS.glob("test_wiggle_*.json"))
     if not wig:
         _fail("A3 卡滞阶梯", "没有 logs/test_wiggle_*.json")
     else:
-        latest = wig[-1]
-        try:
-            d = json.loads(latest.read_text())
-            keys = list(d.keys()) if isinstance(d, dict) else []
-            _ok("A3 卡滞阶梯", f"{latest.name} 顶层字段 {keys[:8]}（需人工核对 -2° 可解 / -5° jammed）")
-        except Exception as e:  # noqa: BLE001
-            _fail("A3 卡滞阶梯", f"{latest.name} 解析失败: {e}")
+        tally = {}  # yaw_offset_deg -> Counter(verdict)
+        broken = []
+        for p in wig:
+            try:
+                d = json.loads(p.read_text())
+                for t in d.get("trials", []):
+                    off = float(t.get("yaw_offset_deg", d.get("yaw_offset_deg", 0)))
+                    tally.setdefault(off, Counter())[str(t.get("verdict"))] += 1
+            except Exception as e:  # noqa: BLE001
+                broken.append(f"{p.name}: {e}")
+        summary = "; ".join(
+            f"{off:g}°: " + ", ".join(f"{v}×{n}" for v, n in sorted(cnt.items()))
+            for off, cnt in sorted(tally.items())
+        )
+        n_trials = sum(sum(c.values()) for c in tally.values())
+        exercised = sum(n for cnt in tally.values() for v, n in cnt.items() if v != "VOID")
+        detail = f"{len(wig)} 个 JSON，{n_trials} 次 trial → {summary or '没有 trial 记录'}"
+        if broken:
+            _fail("A3 卡滞阶梯", f"解析失败 {broken}")
+        elif exercised == 0:
+            _fail("A3 卡滞阶梯", f"全部 VOID，卡滞阶梯没有被触发：{detail}")
+        else:
+            _ok("A3 卡滞阶梯", detail)
 
     # 4. 报告里不再有"待实跑复测"
     pending = [(i + 1, l.strip()[:80]) for i, l in enumerate(text.splitlines()) if "待实跑复测" in l]
@@ -186,8 +208,8 @@ def check_b() -> None:
     highs = [l for l in rows if re.search(r"\|\s*高\s*\|", l)]
     _ok("B2 问题清单", f"{len(rows)} 行，其中高 {len(highs)} 行") if rows else _fail("B2 问题清单", "没找到带严重程度的表格行")
 
-    # Part 1-3 没被改动：对比基线提交 c237d90 的 REPORT.md 前半部分
-    base_report = _git("show", "c237d90:REPORT.md")
+    # Part 1-3 没被改动：对比基线提交 BASELINE_COMMIT 的 REPORT.md 前半部分
+    base_report = _git("show", f"{BASELINE_COMMIT}:REPORT.md")
     cur_lines = text.splitlines()
     base_lines = base_report.splitlines()
     # 取到 "## Part 4" 之前的内容，去掉 A 任务可能回填的 2.6 段落差异做宽松比较：只比 Part 1
@@ -201,7 +223,7 @@ def check_b() -> None:
         _fail("B3 Part 1 未改动", "REPORT.md 的 Part 1 内容与基线不一致")
 
     # config.py 控制参数值未变
-    base_cfg = _git("show", "c237d90:starter_kit/assembly/config.py")
+    base_cfg = _git("show", f"{BASELINE_COMMIT}:starter_kit/assembly/config.py")
     cur_cfg = (SK / "assembly" / "config.py").read_text(encoding="utf-8")
     keys = ["FORCE_ABORT_N", "PROBE_PUSH_N", "SEAT_DEPTH_M", "Z_SEATED_EXPECTED", "DROP_DETECT_M", "LOOP_DT",
             "JAM_L1_RETREAT_M", "JAM_L2_WIGGLE_RAD", "JAM_L3_YAW_LIMIT", "WORKSPACE"]

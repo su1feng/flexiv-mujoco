@@ -5,6 +5,7 @@ import logging
 import sys
 import time
 from pathlib import Path
+from collections.abc import Generator
 from typing import NoReturn
 
 import numpy as np
@@ -248,7 +249,7 @@ class Session:
         if C.BOLT_BODY not in self.sim.attached_bodies():
             raise StageError("bolt is no longer attached to the gripper")
 
-    def sim_loop(self, seconds: float):
+    def sim_loop(self, seconds: float) -> Generator[tuple[Snap, float], None, None]:
         wall_cap = seconds * C.WALL_PER_SIM_CAP + 5.0
         wall_start = time.time()
         first = None
@@ -265,7 +266,7 @@ class Session:
             yield snap, elapsed
             time.sleep(C.LOOP_DT)
 
-    def cycles(self, timeout_sim: float):
+    def cycles(self, timeout_sim: float) -> Generator[tuple[Snap, float], None, None]:
         for snap, elapsed in self.sim_loop(timeout_sim):
             self.check_sample(snap)
             yield snap, elapsed
@@ -430,7 +431,7 @@ class Session:
         robot.SetCartesianImpedance([k * s for k, s in zip(nominal, k_scale)])
         self.in_cart = True
         self.force_axes = list(axes)
-        self.vel_limits = [float(v) for v in vel_limits]
+        self.vel_limits = [float(value) for value in vel_limits]
 
         # Controller-level saturation of the contact wrench for the motion-controlled part.
         # It sits above the working envelope, so it only clips abnormal contact; without it

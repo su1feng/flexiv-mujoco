@@ -5,8 +5,9 @@ A recording fake session stands in for the robot: every call goes into a list, s
 required order is asserted instead of being checked by eye.
 
 * order          : end_cart -> detach -> weld check -> open gripper -> straight up
-* straight-up    : one MoveL, RELEASE_EXIT_M up over the same xy, exit_path "straight_up"
-* weight-ok      : |fz_loaded - fz_unloaded| = BOLT_WEIGHT_N -> weight_ok True, numbers kept
+* straight-up    : one MoveL straight up, then in-place stable reading
+* weight-ok      : stable readings differ by BOLT_WEIGHT_N -> weight_ok True, numbers kept
+* unstable       : fz std stays above WEIGHT_STD_MAX_N -> StageError with mean/std/wait
 * field-steps    : the steps measured in the simulator on seeds 1-3 -> accepted
 * single-arg     : release(s) still works; the weight check is skipped with a warning
 * disabled       : VERIFY_WEIGHT_ENABLED = False -> skipped, weight_ok None
@@ -83,6 +84,7 @@ class FakeSession:
     def __init__(self, keep_weld: bool = False, contact_floor: float = 0.0) -> None:
         self.calls: list = []
         self.sim = FakeSim(self.calls)
+        self.in_cart = False
         self.pos = np.array([XY[0], XY[1], Z_SEATED])
         self.rot = C.R_CARRY
         self.quat = mat_to_quat(C.R_CARRY)
@@ -90,6 +92,7 @@ class FakeSession:
         self.keep_weld = keep_weld
         self.contact_floor = contact_floor
         self.contact_press = 0.0
+        self.fz_pattern = None
         self.fz_next = [LOADED_FZ]
 
     def _snap(self, z: float, fz: float):
@@ -106,10 +109,16 @@ class FakeSession:
 
     def sim_loop(self, seconds: float):
         self.calls.append(("sim_loop", seconds))
-        for _ in range(3):
-            yield self.snap(), 0.0
-            if len(self.fz_next) > 1:
-                self.fz_next.pop(0)
+        elapsed = 0.0
+        index = 0
+        while elapsed < seconds:
+            if self.fz_pattern is None:
+                fz = self.fz_next[0]
+            else:
+                fz = self.fz_pattern[index % len(self.fz_pattern)]
+            yield self._snap(float(self.pos[2]), fz), elapsed
+            elapsed += C.LOOP_DT
+            index += 1
 
     def cycles(self, timeout: float):
         self.calls.append("cycles")
@@ -165,8 +174,10 @@ def release(unloaded_fz: float, fz_loaded=LOADED_FZ, **kwargs) -> tuple:
 
     With ``fz_loaded=NOT_GIVEN`` the stage is called the single-argument way, as test_wiggle.py does.
     """
+    fz_pattern = kwargs.pop("fz_pattern", None)
     session = FakeSession(**kwargs)
     session.fz_next = [unloaded_fz]
+    session.fz_pattern = fz_pattern
     first = len(LOG.lines)
     try:
         result = stages.release(session) if fz_loaded is NOT_GIVEN else stages.release(session, fz_loaded)
@@ -176,7 +187,15 @@ def release(unloaded_fz: float, fz_loaded=LOADED_FZ, **kwargs) -> tuple:
 
 
 def names(session: FakeSession) -> list:
-    return [call if isinstance(call, str) else call[0] for call in session.calls]
+    calls = []
+    for call in session.calls:
+        if isinstance(call, tuple) and call[0] == "sim_loop":
+            calls.append(("sim_loop", call[1]))
+        elif isinstance(call, tuple):
+            calls.append(call[0])
+        else:
+            calls.append(call)
+    return calls
 
 
 def moves(session: FakeSession) -> list:
@@ -203,15 +222,18 @@ def main() -> None:
         "attached_bodies",
         "set_gripper",
         "move_l",
-        "sim_loop",
+        ("sim_loop", C.WEIGHT_MAX_WAIT_S),
     ]:
         problems.append("order: detach, weld check, open gripper, and only then leave")
     order = names(session)
     positions = [order.index(step) if step in order else -1 for step in ("detach_bolt", "attached_bodies", "set_gripper")]
     if not positions[0] < positions[1] < positions[2]:
         problems.append("order: set_gripper must come after detach_bolt, with the weld check in between")
+    expected_moves = [
+        [XY[0], XY[1], Z_SEATED + C.RELEASE_EXIT_M],
+    ]
     print("straight-up     : MoveL targets %s, exit_path=%s" % (moves(session), result.get("exit_path")))
-    if not same(moves(session), [[XY[0], XY[1], Z_SEATED + C.RELEASE_EXIT_M]]) or result.get("exit_path") != "straight_up":
+    if not same(moves(session), expected_moves) or result.get("exit_path") != "straight_up":
         problems.append("straight-up: the default exit is one MoveL straight up by RELEASE_EXIT_M")
     if ("set_gripper", C.GRIPPER_MAX_WIDTH) not in session.calls:
         problems.append("straight-up: the gripper must be fully open before the exit")
@@ -222,6 +244,11 @@ def main() -> None:
     if result.get("fz_loaded") != LOADED_FZ or result.get("fz_unloaded") != round(LOADED_FZ - step, 4):
         problems.append("weight-ok: fz_loaded, fz_unloaded and delta_n must be kept in the result")
     json.dumps(result)
+
+    error, session, _ = release(LOADED_FZ, fz_pattern=[0.0, 5.0])
+    print("unstable        : %s" % error)
+    if not isinstance(error, StageError) or "did not stabilize" not in str(error) or "mean=" not in str(error):
+        problems.append("unstable: a std above WEIGHT_STD_MAX_N must fail with mean, std and wait time")
 
     result, session, lines = release(LOADED_FZ, fz_loaded=NOT_GIVEN)
     print("single-arg      : weight_ok=%s, sim_loop calls=%d" % (result.get("weight_ok"), names(session).count("sim_loop")))
@@ -272,16 +299,22 @@ def main() -> None:
         result, session, _ = release(LOADED_FZ - step)
     side_y = XY[1] + C.RETREAT_DISTANCE
     print("lateral         : MoveL targets %s, exit_path=%s" % (moves(session), result.get("exit_path")))
-    if not same(moves(session), [[XY[0], side_y, Z_SEATED], [XY[0], side_y, Z_SEATED + C.RELEASE_EXIT_M]]):
+    if not same(
+        moves(session),
+        [
+            [XY[0], side_y, Z_SEATED],
+            [XY[0], side_y, Z_SEATED + C.RELEASE_EXIT_M],
+        ],
+    ):
         problems.append("lateral: RELEASE_LATERAL_RETREAT = True must give the sideways-then-up exit")
     if result.get("exit_path") != "lateral" or result.get("weight_ok") is not True:
         problems.append("lateral: the optional exit must report itself and still run the weight check")
 
     session.pos = np.array([0.40, 0.28, 0.009])
-    session.fz_next = [0.06, 0.05, 0.04]
+    session.fz_pattern = [0.06]
     carried = stages.carry(session)
     print("carry           : %s" % carried)
-    if carried.get("fz_loaded") != 0.05 or names(session)[-3:] != ["move_l", "require_bolt", "sim_loop"]:
+    if carried.get("fz_loaded") != 0.06 or names(session)[-2:] != ["require_bolt", ("sim_loop", C.WEIGHT_MAX_WAIT_S)]:
         problems.append("carry: fz_loaded must be the mean wrench while hovering with the bolt attached")
 
     seen = {}
@@ -298,7 +331,7 @@ def main() -> None:
         stages,
         prepare=stub("prepare", {"pregrasp_z": 0.12}),
         grasp=stub("grasp", {"grasp_error_mm": [0.0, 0.0, 0.0]}),
-        carry=stub("carry", {"hover_z": 0.145, "fz_loaded": 0.052}),
+        carry=stub("carry", {"hover_z": 0.145, "fz_loaded": 0.052, "fz_loaded_std": 0.003}),
         locate_nut=stub("locate", {"center": [0.45, -0.3]}),
         insert=stub("insert", {"depth_mm": 10.1}),
         release=stub("release", release_outcome),
@@ -306,8 +339,8 @@ def main() -> None:
         results = run_assembly.run(FakeSession(), "release", attempts=1)
     printed = json.dumps(results)
     print("run-wiring      : release got %s, result has %s" % (seen.get("release"), sorted(results["release"])))
-    if seen.get("release") != (0.052,):
-        problems.append("run-wiring: run() must hand carry's fz_loaded to stages.release")
+    if seen.get("release") != (0.052, 0.003):
+        problems.append("run-wiring: run() must hand carry's fz_loaded and fz_loaded_std to stages.release")
     if any(results["release"].get(key) != value for key, value in release_outcome.items()):
         problems.append("run-wiring: the release keys must survive into the results")
     if '"weight_ok": true' not in printed:

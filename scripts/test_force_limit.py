@@ -10,7 +10,7 @@ ones being checked:
 * limit-rotational : a rotational axis force-controlled -> limit skipped, contact_limit_active False
 * envelope         : 3 samples in cycles(), then end_cart() -> 1 phase, n == 3, correct maxima, stage name
 * envelope-file    : write_envelope() -> JSON that the calibration script accepts (exit 0)
-* calibrate-tight  : hand-made envelope above the limit -> "TOO TIGHT", exit code 1
+* calibrate-tight  : hand-made envelope above the limit -> "TOO TIGHT" on fx only, exit code 1
 * guards           : check_sample() raises on robot fault, force above FORCE_ABORT_N, timeliness limit
 
 Usage::
@@ -41,6 +41,7 @@ from assembly.session import Session, StageError  # noqa: E402
 CALIBRATE = Path(__file__).resolve().parent / "calibrate_wrench_envelope.py"
 RECOMMENDED = "MAX_CONTACT_WRENCH = ["
 LIMIT = [float(v) for v in C.MAX_CONTACT_WRENCH]
+AXES = ("fx", "fy", "fz", "mx", "my", "mz")
 
 
 class FakeRobot:
@@ -57,6 +58,9 @@ class FakeRobot:
 
     def mode(self):
         return flexivrdk.Mode.NRT_CARTESIAN_MOTION_FORCE
+
+    def sim_loop(self, seconds):
+        return iter(())
 
     def connected(self) -> bool:
         return True
@@ -141,6 +145,16 @@ def recommended(stdout: str) -> list:
     return []
 
 
+def verdicts_by_axis(stdout: str) -> dict:
+    """The per-axis verdict of the calibration script: "TOO TIGHT" or "ok"."""
+    verdicts = {}
+    for line in stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 7 and parts[0] in AXES and parts[-1] in ("ok", "TIGHT"):
+            verdicts[parts[0]] = "TOO TIGHT" if parts[-1] == "TIGHT" else "ok"
+    return verdicts
+
+
 def phase(index: int, f_p99, m_p99, label: str = "") -> dict:
     """A hand-made envelope phase whose maxima sit a little above its p99."""
     return {
@@ -215,7 +229,7 @@ def main() -> None:
     session.end_cart()
 
     session, robot = make_session(
-        [[1.0, -2.0, 10.0, 0.1, 0.0, -0.5], [2.0, -4.0, 12.0, 0.2, 0.0, -1.0], [0.0] * 6]
+        [[0.1, -0.2, 1.0, 0.01, 0.0, -0.05], [0.2, -0.4, 1.2, 0.02, 0.0, -0.1], [0.0] * 6]
     )
     session.begin_cart(True, label="probe")
     drain(session, 0.05)
@@ -228,10 +242,10 @@ def main() -> None:
         record = phases[0]
         if record["index"] != 1 or record["n"] != 3:
             problems.append("envelope: the phase must hold the 3 samples of cycles(), got n=%s" % record["n"])
-        if record["f_max"] != [2.0, 4.0, 12.0] or record["m_max"] != [0.2, 0.0, 1.0]:
+        if record["f_max"] != [0.2, 0.4, 1.2] or record["m_max"] != [0.02, 0.0, 0.1]:
             problems.append("envelope: f_max / m_max must be the per-axis maxima of |wrench|")
         # Three samples [0, a, b]: numpy's linear 99th percentile is a + 0.98 * (b - a).
-        if abs(record["f_p99"][2] - 11.96) > 1e-6 or abs(record["m_p99"][2] - 0.99) > 1e-6:
+        if abs(record["f_p99"][2] - 1.196) > 1e-6 or abs(record["m_p99"][2] - 0.099) > 1e-6:
             problems.append("envelope: f_p99 / m_p99 must be the per-axis 99th percentile of |wrench|")
         if record["label"] != "probe":
             problems.append("envelope: the phase must carry the stage name given to begin_cart()")
@@ -249,32 +263,40 @@ def main() -> None:
             print("                 : calibrate exit=%d, %s" % (run.returncode, recommended(run.stdout)))
             if run.returncode != 0 or "TOO TIGHT" in run.stdout:
                 problems.append("envelope-file: an envelope far below the limit must calibrate with exit code 0")
-            highest = np.max([p["f_p99"] + p["m_p99"] for p in phases], axis=0) * C.ENVELOPE_MARGIN
+            highest = np.max(
+                [np.maximum(p["f_p99"] + p["m_p99"], p["f_max"] + p["m_max"]) for p in phases], axis=0
+            ) * C.ENVELOPE_MARGIN
             if not recommended(run.stdout) or not np.allclose(recommended(run.stdout), highest, atol=0.05):
-                problems.append("envelope-file: the recommendation must be the highest p99 x ENVELOPE_MARGIN")
+                problems.append("envelope-file: the recommendation must be the highest max(p99, f_max) x ENVELOPE_MARGIN")
             if "probe" not in run.stdout:
                 problems.append("envelope-file: the script must list each phase under its stage name")
 
-        # fx: 29 N * 1.2 = 34.8 N is above the configured 30 N, so the limit would clip.
+        # The working peaks are built from the configured limit, so the case does not depend
+        # on the numbers in config.py: fx sits 10 % above its limit, every other axis at half
+        # of its limit. fx is then the one axis the script has to flag.
+        working = [C.MAX_CONTACT_WRENCH[0] * 1.1] + [0.5 * value for value in C.MAX_CONTACT_WRENCH[1:]]
+        peaks = [value / 1.4 for value in working]
         tight = Path(tmp) / "envelope_tight.json"
         tight.write_text(
             json.dumps(
                 {
                     "robot_sn": "Rizon4-offline",
                     "phases": [
-                        phase(1, [29.0, 1.0, 7.0], [0.52, 0.34, 0.1], "probe"),
-                        phase(2, [1.0, 1.0, 8.0], [0.4, 0.2, 0.2], "insert"),
+                        phase(1, peaks[0:3], [peaks[3], 0.1, 0.1], "probe"),
+                        phase(2, [0.5, 0.5, 0.5], [0.1, peaks[4], peaks[5]], "insert"),
                     ],
                 }
             ),
             encoding="utf-8",
         )
         run = calibrate(tight)
-        print("calibrate-tight  : exit=%d, %s" % (run.returncode, recommended(run.stdout)))
-        if run.returncode != 1 or "TOO TIGHT" not in run.stdout:
-            problems.append("calibrate-tight: p99 above MAX_CONTACT_WRENCH / 1.2 must give TOO TIGHT and exit code 1")
-        if not np.allclose(recommended(run.stdout), [43.5, 1.5, 12.0, 0.78, 0.51, 0.3], atol=0.05):
-            problems.append("calibrate-tight: the recommendation must be the highest p99 x ENVELOPE_MARGIN")
+        verdicts = verdicts_by_axis(run.stdout)
+        print("calibrate-tight  : exit=%d, %s, %s" % (run.returncode, recommended(run.stdout), verdicts))
+        expected = {"fx": "TOO TIGHT", **{axis: "ok" for axis in AXES[1:]}}
+        if run.returncode != 1 or verdicts != expected:
+            problems.append("calibrate-tight: only fx is above MAX_CONTACT_WRENCH / 1.2, so only fx must be TOO TIGHT")
+        if not np.allclose(recommended(run.stdout), [1.5 * value for value in working], atol=0.06):
+            problems.append("calibrate-tight: the recommendation must use the highest max(p99, f_max) x margin")
         if "probe" not in run.stdout or "insert" not in run.stdout:
             problems.append("calibrate-tight: the script must list each phase under its stage name")
         run = calibrate(Path(tmp) / "missing.json")

@@ -11,9 +11,7 @@ increased.
 
 The verdicts go to ``logs/test_wiggle_<stamp>.json`` as well as to the terminal.
 
-NOTE: the bridge must be freshly started before each run. The bolt has to sit
-at its initial pose on the table; after any previous assembly it is left inserted
-in the nut, and grasping an empty gripper only drags that bolt out of the hole.
+NOTE: reset the bolt with scripts/reset_bolt.py before each run; no bridge restart is needed. After any previous assembly the bolt is left inserted in the nut, and grasping an empty gripper only drags that bolt out of the hole.
 
 Sign convention: ``_yaw_search`` returns the angle at which the bolt first drops in,
 i.e. the lower edge of the acceptance window. A negative ``--yaw-offset`` moves the
@@ -79,7 +77,7 @@ def main() -> None:
         type=float,
         default=-2.0,
         help="yaw added to the found entry angle, deg. Negative moves the bolt to the "
-        "blocked side of the window; -2 should be recoverable, -5 should jam",
+        "blocked side of the window; a larger negative offset, such as -12, is needed for a genuinely blocked case",
     )
     parser.add_argument("--lift", type=float, default=0.004, help="lift above the top face in m")
     parser.add_argument("--repeat", type=int, default=1, help="repeat the trial this many times")

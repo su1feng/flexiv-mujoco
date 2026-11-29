@@ -27,8 +27,11 @@ def default_ipc_socket_path(robot_sn: str, *, root: Path | None = None) -> Path:
 class GraspBridge(Protocol):
     def attach_to_gripper(self, body_name: str = "hex_bolt") -> None: ...
     def detach_from_gripper(self, body_name: str | None = None) -> None: ...
+    def reset_free_body(self, body_name: str = "hex_bolt") -> None: ...
     @property
     def attached_bodies(self) -> tuple[str, ...]: ...
+    @property
+    def free_body_pos(self) -> dict[str, list[float]]: ...
 
 
 class BridgeIpcServer:
@@ -72,9 +75,16 @@ class BridgeIpcServer:
                 )
             elif cmd == "status":
                 pass
+            elif cmd == "reset_body":
+                body = str(req.get("body", "hex_bolt"))
+                self.bridge.reset_free_body(body)
             else:
                 return {"ok": False, "error": f"unknown cmd: {cmd!r}"}
-            return {"ok": True, "attached": list(self.bridge.attached_bodies)}
+            return {
+                "ok": True,
+                "attached": list(self.bridge.attached_bodies),
+                "positions": self.bridge.free_body_pos,
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -151,3 +161,16 @@ class BridgeIpcClient:
         if not resp.get("ok"):
             raise RuntimeError(resp.get("error", "status failed"))
         return list(resp.get("attached", []))
+
+    def reset_body(self, body_name: str = "hex_bolt") -> None:
+        """Put a free body back to its MJCF pose; queues the op on the physics thread."""
+        resp = self._request({"cmd": "reset_body", "body": body_name})
+        if not resp.get("ok"):
+            raise RuntimeError(resp.get("error", "reset_body failed"))
+
+    def free_body_positions(self) -> dict[str, list[float]]:
+        """World positions of the free bodies, e.g. ``{"hex_bolt_free": [x, y, z]}``."""
+        resp = self._request({"cmd": "status"})
+        if not resp.get("ok"):
+            raise RuntimeError(resp.get("error", "status failed"))
+        return dict(resp.get("positions", {}))

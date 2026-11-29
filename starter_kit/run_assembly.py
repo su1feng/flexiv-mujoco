@@ -58,7 +58,12 @@ def run(session: Session, until: str, attempts: int) -> dict:
             stages.rehover(session)
     if until == "insert":
         return results
-    stage("release", stages.release, results["carry"]["fz_loaded"])
+    stage(
+        "release",
+        stages.release,
+        results["carry"]["fz_loaded"],
+        results["carry"].get("fz_loaded_std"),
+    )
     return results
 
 

@@ -1,6 +1,7 @@
 .venv/
 compressed-package/
 *.zip
+!docs/recording/*.zip
 
 FlexivElementsStudio/
 run_FlexivElements.sh
@@ -13,3 +14,10 @@ starter_kit/models/generated/
 
 logs/
 *.log
+
+# 原始 mp4（约 104 MiB）超出 GitHub 单文件限制，不入库；录屏以 zip 无损压缩后放在
+# docs/recording/（上面的 !docs/recording/*.zip 反选），zip 内含 ASCII 文件名的 mp4 和 README。
+*.mp4
+
+# Part 4 草稿（drafts/part4_code_quality.md）待 Part 3 完成后再并回 REPORT.md，不随 Part 2 提交。
+drafts/
