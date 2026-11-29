@@ -371,6 +371,8 @@ class Session:
         samples = []
         for snap, _ in self.sim_loop(C.BASELINE_SIM_S):
             samples.append(snap.wrench)
+        if not samples:
+            raise StageError("measure_baseline collected 0 samples")
         self.base = np.mean(samples, axis=0)
         log.info("wrench baseline = %s", [round(float(v), 3) for v in self.base])
         return self.base
@@ -537,9 +539,55 @@ class Session:
         snap = self.snap()
         self.move_l([snap.pos[0], snap.pos[1], snap.pos[2] + dz], snap.rot, vel=0.03)
 
-    def shutdown(self) -> None:
+    def safe_status_summary(self) -> str:
+        """Best-effort one-line robot state for abort logging; never raises."""
+        robot = self.robot
+        if robot is None:
+            return "robot=None (not connected)"
+
+        def _read(attr: str, label: str) -> str:
+            try:
+                val = getattr(robot, attr)()
+                return "%s=%s" % (label, getattr(val, "name", val))
+            except Exception as exc:
+                return "%s=<error: %s>" % (label, exc)
+
+        return ", ".join(
+            (
+                _read("connected", "connected"),
+                _read("fault", "fault"),
+                _read("mode", "mode"),
+                _read("operational_status", "status"),
+            )
+        )
+
+    def can_retreat(self) -> bool:
+        """True only when the robot is connected, not faulted, and in READY state."""
+        robot = self.robot
+        if robot is None:
+            return False
         try:
-            self.robot.SwitchMode(flexivrdk.Mode.IDLE)
+            if not robot.connected():
+                return False
+            if robot.fault():
+                return False
+            if robot.operational_status() != READY:
+                return False
         except Exception as exc:
-            log.warning("SwitchMode(IDLE) failed: %s", exc)
+            log.warning("robot state check failed: %s", exc)
+            return False
+        return True
+
+    def shutdown(self) -> None:
+        if self.robot is not None:
+            try:
+                self.robot.SwitchMode(flexivrdk.Mode.IDLE)
+            except Exception as exc:
+                log.warning("SwitchMode(IDLE) failed: %s", exc)
+        close_sim = getattr(self.sim, "close", None)
+        if callable(close_sim):
+            try:
+                close_sim()
+            except Exception as exc:
+                log.warning("sim.close() failed: %s", exc)
         self.write_envelope()

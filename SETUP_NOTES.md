@@ -34,7 +34,7 @@
 - 报 `Failed to connect to [Rizon4-...]`: 不是网卡问题 (换 whitelist 无效), 是 Studio 里没启用 RDK 远程模式 (日志有 `did not enable external interface`)。
 - Studio 启动日志有 `sched_setscheduler failed`, 是没有 sudo 实时调度权限, 不影响连接; 若 1kHz 控制抖动明显再处理。
 - 用官方 `setup_FlexivElements.sh` 会把 sudo 密码明文写进 `run_FlexivElements.sh`, 所以改用自己的 `run_studio.sh`。
-- WSL 里 pip 下载 GitHub / PyPI 较慢, 走本机 Clash 代理 (127.0.0.1:7897), pip 已配置清华镜像。
+- WSL 里 pip 下载 GitHub / PyPI 较慢, 可配置国内 PyPI 镜像（如清华镜像）加速。
 
 ## 数据流与模块职责 (写报告用)
 

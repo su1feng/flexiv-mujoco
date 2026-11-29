@@ -73,12 +73,29 @@ def run(session: Session, until: str, attempts: int) -> dict:
     return results
 
 
+def _safe_retreat_on_abort(session: Session, log: logging.Logger) -> bool:
+    """Attempt retreat_up() after an abort only when the robot is connected and READY."""
+    status_summary = session.safe_status_summary()
+    log.info("robot state at abort: %s", status_summary)
+    if not session.can_retreat():
+        log.warning("skipping retreat_up: robot state unsafe/disconnected (%s)", status_summary)
+        return False
+    try:
+        session.retreat_up()
+        return True
+    except Exception as exc:
+        log.error("retreat after abort failed: %s", exc)
+        return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("robot_sn")
     parser.add_argument("--until", choices=STAGES, default="release")
     parser.add_argument("--attempts", type=int, default=2)
     args = parser.parse_args()
+    if args.attempts < 1:
+        parser.error("--attempts must be >= 1")
 
     log_path = setup_logging()
     log = logging.getLogger("assembly")
@@ -90,10 +107,7 @@ def main() -> None:
         log.info("RESULT: %s", json.dumps(results, ensure_ascii=False))
     except Exception:
         log.exception("assembly aborted")
-        try:
-            session.retreat_up()
-        except Exception as exc:
-            log.error("retreat after abort failed: %s", exc)
+        _safe_retreat_on_abort(session, log)
         raise
     finally:
         session.shutdown()

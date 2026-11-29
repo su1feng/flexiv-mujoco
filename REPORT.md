@@ -143,7 +143,6 @@ Elements Studio ◀──关节角 q / 角速度 dq───── 插件 UserNo
 | `scripts/calibrate_wrench_envelope.py` | 离线：读 `logs/envelope_*.json`，逐轴按 `max(p99, f_max)` × `ENVELOPE_MARGIN` 给出限幅建议并对照 `MAX_CONTACT_WRENCH`，低于 × `ENVELOPE_MIN_MARGIN_OK` 报 `TOO TIGHT`、退出码 1 |
 | `scripts/fault_injection.py` | 故障注入，需要仿真器：`limits`（越界目标）、`bolt-loss`（抓取后外部 detach）、`disconnect-movel` / `disconnect-cart`（`SIGSTOP` 冻结桥接进程再 `SIGCONT`）、`fault`（力控下压 200 N 触发关节力矩越限）、`release-weight`；结果打印到终端，2.6.1 表引用的 `logs/fault_injection_*.log` 是终端输出的副本 |
 | `scripts/test_wiggle.py` | 需要仿真器：跑到找孔后把螺柱抬回顶面上方、按 `--yaw-offset` 强制偏转再压下，验证卡滞阶梯能否恢复，结果写 `logs/test_wiggle_<时间>.json`（表 2.6.2 的数据来源） |
-| `scripts/acceptance_check.py` | 开发过程用的机械化验收：核对离线测试、日志里的称重与限幅校准、报告占位符和 git 状态（A = Part 2，B = Part 4，C = Part 3），不参与装配 |
 | 其余 `scripts/test_*.py`（5 个） | 离线测试，用假会话或假机器人，不需要仿真器（见 2.7） |
 
 运行：
@@ -364,7 +363,7 @@ x 方向误差在 ±0.1 mm 内；y 方向四个 seed 都是 +0.18 到 +0.24 mm�
 | 夹持无力模型 | 手指闭合不会真夹住螺柱，仿真里靠 weld 固定 | 按 Starter Kit 约定：闭合、等手指到位、再 attach；释放先 detach 再张开；每个阶段校验 weld 状态 |
 | 认帽时 fz 不独立 | `fz` 基本等于指令下压力 | 判据用深度、绝对高度和静止，不依赖 fz（见 2.5） |
 | 模式切换竞争 | `SwitchMode` 返回后立刻发指令，偶发 `Robot is not in an applicable control mode`。Studio 日志显示"回复切换完成"有时比内部"模式已变更"事件早到约 1.5 ms | 所有切换统一经 `use_mode`，切后等 0.2 s。最先只在 `SetForceControlFrame` 处加了重试，后来 `ExecutePrimitive` 又触发，才改成统一等待 |
-| 仿真通信停顿 | Studio 日志出现 `MotionBarSimulation step not trigger`（5.8 s）和 RDK 断连重连。2026-11-29 01:30 的 `logs/assembly_20261129_013027.log` 是一次真实触发：insert 力控中自发断连，01:34:58 报 `connection to robot lost`，01:34:59 恢复，阶段中止；重试前的 `retreat_up` 里 `SwitchMode(IDLE)` 失败，01:35:23 又报一次，01:35:34 shutdown 中仍失败，流程中止。这是 Part 4 代码质量审查里记为 P2 的风险的一次实际触发。宿主机 12 核负载约 13（桥接约 360% CPU，Studio 约 187%） | 加断连处理（2.6）；录屏和采 1 kHz 数据前关闭不必要的程序。根因没有完全确认，负载只是推测。断连后恢复动作切换到 IDLE 失败的处理仍记为 P2，留待后续 |
+| 仿真通信停顿 | Studio 日志出现 `MotionBarSimulation step not trigger`（5.8 s）和 RDK 断连重连。2026-11-29 01:30 的 `logs/assembly_20261129_013027.log` 是一次真实触发：insert 力控中自发断连，01:34:58 报 `connection to robot lost`，01:34:59 恢复，阶段中止；重试前的 `retreat_up` 里 `SwitchMode(IDLE)` 失败，01:35:23 又报一次，01:35:34 shutdown 中仍失败，流程中止。这是 Part 4 代码质量审查里记为 P2 的风险的一次实际触发。宿主机 12 核负载约 13（桥接约 360% CPU，Studio 约 187%） | 加断连处理（2.6）；录屏和采 1 kHz 数据前关闭不必要的程序。根因没有完全确认，负载只是推测。断连后恢复动作切换到 IDLE 失败的处理记为 P2（已在 Part 4 P2 修复） |
 | 重启桥接后的 fault | 每次重启桥接后连接，Studio 都带着 fault。Studio 日志：重启桥接时仿真状态从上一轮末端位姿跳回 home，J1 指令力矩 199 Nm 超过限值 159.9 Nm，编码器交叉校验的安全检查失败。`ClearFault` 要多次才成功（最多用到第 5 次，约 50 s） | 连接阶段按最多 5 次清除（每次 10 s、间隔 3 s），运行阶段按新路由只清一次（见 2.6）。重启后的清除实测通过：`logs/assembly_20261129_105650.log` 第 1 次 10 s 超时后第 2 次成功；`110401.log`、`112134.log` 第 1 次成功；`110854.log`、`111644.log`、`112600.log` 第 1 次超时后第 2 次成功。不需要界面操作 |
 | 没有实时调度权限 | Studio 启动日志有 `sched_setscheduler failed`，偶发 `TaskPool ... over 100 us` | 不影响连接，仿真不要求硬实时 |
 | 松手后的力估计偏置与未稳定读数 | 旧判据下松手读数比带件高约 1 N，Δ 为 -2.5 到 -3.5 N（`logs/assembly_20261128_210757.log`、`211712.log`、`20261129_022356.log`）。诊断分两部分：脱手读数恒约 +1.74 N，与姿态、yaw、夹爪开合无关，是固定偏置；力控切回 primitive 后读数未稳定，`logs/debug_release_20261129.log` 单采样出现 -18.3 N 和 +8.4 N，1.5 s 窗 std 达 2.7 到 3.9 N，而全程 primitive 的对照 `logs/settle_release_20261129.log` std 仅 0.0001 N | 不放宽窗口：带件和脱手都用 `stages._stable_fz`，静置至少 3 s 后取 1.5 s 窗均值，std ≤ 0.3 N 才接受，最多等 10 s；上下限仍是 1.12 到 3.43 N，四次运行数据见 2.7 |
@@ -379,7 +378,7 @@ x 方向误差在 ±0.1 mm 内；y 方向四个 seed 都是 +0.18 到 +0.24 mm�
 - 11 月 27 日那批是单 seed 单次；最终限幅下 seed 1 到 4 各一次，全部通过（见 2.7），seed 2 在限幅调整阶段另有两次成功重复。样本数仍不足以统计成功率。
 - L3 重进的 ±8° 是按"找孔角偏了一个窗口宽度"取的，两次卡滞符号交替。受控偏差实测表明，-2° 和 -5° 时螺柱直接入孔，不触发卡滞；-8° 两次里一次由 L1 退让加 L2 摆动恢复，一次未恢复；-12° 两次都未恢复（见 2.6 表 2.6.2）。这是推断：`logs/assembly_20261129_121938.log` 和 `logs/test_wiggle_20261129_121525.json` 中 L3 重进后只再等约 1 s 就判无进展，可能没有给螺柱足够时间自对中；本轮没有为验证这一点改代码。
 - 恢复动作期间实测接触力高于当前限幅（见 2.8）；未做关闭限幅的对照，限幅是否削弱恢复没有结论。
-- `run_assembly.py` 的两个边角没有守卫：`--attempts` 传 0 或负值会跳过 locate 和 insert 直接执行 release；连接失败（`robot` 为 `None`）时中止路径的 `retreat_up` 和 `SwitchMode(IDLE)` 会多报两条 `'NoneType'` 错误（`logs/assembly_20261129_133525.log`），流程仍以非零退出码结束。两者都会改变失败路径的行为，留到 Part 4 回归时一起改。
+- `run_assembly.py` 的两个边角在 Part 2 阶段暂未加守卫：`--attempts` 传 0 或负值会跳过 locate 和 insert 直接执行 release；连接失败（`robot` 为 `None`）时中止路径的 `retreat_up` 和 `SwitchMode(IDLE)` 会多报两条 `'NoneType'` 错误（`logs/assembly_20261129_133525.log`），流程仍以非零退出码结束。两者都会改变失败路径的行为，留到 Part 4 回归时一起改（均已在 Part 4 P1/P2 修复）。
 
 ## Part 3 数据采集、监控与构型优化
 
@@ -555,3 +554,79 @@ python3 scripts/analyze_recording.py --compare out/baseline/summary.json out/opt
 | 事后分析脚本 | 已完成 | `scripts/analyze_recording.py` 含采样质量、六阶段切分、`--log` 回填、双通道对比、90° 前后与 `--compare`，`test_analyze_recording.py` 全通过，完整基线报告输出在 `out/baseline_seed1/` |
 | 实时监控界面 | 已完成 | `scripts/monitor_recording.py` + `scripts/monitor_ui.html`（replay/live 双模式），`test_monitor_ui.py` 8/8 与 JS 语法检查通过；Windows 浏览器实拍截图已保存至 `docs/screenshots/carry.png` |
 | 构型分析与优化 | 已完成 | `manipulability.py` + `evaluate_config_candidates.py` 产出 7 关键点基线、90° 物理机制、四维候选表、组合优化前后对比、权重敏感性检验及实跑基线交叉验证（`test_manipulability.py` 8/8、`test_evaluate_candidates.py` 4/4 通过）；为保持 Part 2 已冻结的 `config.py` 不变，优化参数的实机回归迁移延后处理 |
+
+## Part 4 代码质量
+
+### 4.1 质量标准（Q1–Q10）
+
+本项目涵盖“50 Hz 力控装配与 IPC 故障恢复”（Part 2）及“2 kHz 物理仿真旁路 1 kHz 并发采集、跨进程监控与 7-DoF 运动学评估”（Part 3）两条主线。代码是否可接受，既看失败路径是否安全可解释、核心逻辑能否离线验证，也看多线程/多进程采集契约与数值运动学计算是否一致、可复现。按此定义以下十项标准：
+
+| 编号 | 标准 | 为什么适用于本项目 | 怎么检查 |
+| --- | --- | --- | --- |
+| Q1 | 安全边界显式可查：力限、工作空间、weld 状态、故障和断连都必须有代码级守卫，禁止只靠人眼监控 | 机械臂带接触力执行任务，异常必须先进入可预测的停止/恢复路径；仿真中静默通过也不能推广到实机 | `test_force_limit.py`、`test_fault_classification.py`、代码走查 `check_target`、`check_sample`、`recover_fault` |
+| Q2 | 状态机状态一致：模式、力控轴、力控状态和恢复状态必须集中在 Session 中声明、切换和还原，避免局部标志漂移 | PRIMITIVE 与 CARTESIAN_MOTION_FORCE 混用；`in_cart`、`force_axes`、模式等待错了会导致指令竞争或恢复动作失控 | `test_force_limit.py`、`test_jam_recovery.py`、`test_release.py`，重点核对 `begin_cart`/`end_cart` 与恢复 finally 还原 |
+| Q3 | 实时循环轻量：控制循环只做采样守卫、发送指令和固定格式记录；JSON 写盘、统计折叠和退出日志不能放入逐采样路径 | 50 Hz 循环延迟会放大接触冲击；Python 侧不是硬实时，但不应主动制造长阻塞 | 审查 `sim_loop`、`check_sample`、`_record`；包络统计只在 `_close_phase` 做 |
+| Q4 | 判据不依赖仿真假信号：关键成功判定使用几何深度、绝对高度、静止窗口和称重差值；仿真中 fz 不独立，只作辅助证据 | 认帽时 fz 近似等于指令压力，用它判到位会系统性误判；换实机也需要可解释的物理量 | `test_seat_logic.py`、`test_release.py`，核对 `_seat` 与 `_weight_check` |
+| Q5 | 外部边界失败不静默：RDK、Sim IPC 和文件写入都必须有超时、确认和明确错误；缺基准数据时必须告警并显式降级 | RDK 和桥接是两个进程，模式回复和内部事件存在竞争；缺数据却返回成功会让报告失去可追溯性 | `test_fault_classification.py`、`test_release.py`、`test_entry_and_guards.py`，检查 `wait_connected`、`attach_bolt`、`write_envelope`、release 跳过分支 |
+| Q6 | 参数集中带单位：阈值、路径、预算集中在 `config.py`，名称表达语义，注释写单位和依据；不在控制路径散落魔法数字 | 力控参数与恢复节奏相互耦合，集中管理才能保证实测调整和报告数据可追溯；本轮冻结 B4 参数验证等价性 | 逐个控制常量定位；`CONTACT_CONFIRM_HITS` 等仅作语义命名，值不改变 |
+| Q7 | 关键判据离线可测：假机器人/假会话/离线夹具覆盖认帽、卡滞、释放、限幅、故障分类、入口编排、采集契约、分析、监控和构型评估，不需要 Studio 或桥接 | 离线测试能在共享仿真资源紧张时防止回归，并直接验证失败路径而不是只验证成功路径 | 运行除 `test_wiggle.py` 外的全部 11 个离线 `scripts/test_*.py` 脚本 |
+| Q8 | 可观测性可追溯：阶段结果、失败原因、包络 JSON 和退出路径要足以重建一次运行；错误信息写明实测值和判据上限 | 报告数字必须能回到日志，装配失败时不能只有异常类型而没有当前位姿、力或状态 | `test_force_limit.py`、`test_release.py`；检查 `assembly_*.log`、`envelope_*.json` 和错误字符串 |
+| Q9 | 并发采集隔离与跨模块契约单一真源：桥接 2 kHz 物理循环与 1 kHz 墙钟采样线程并发运行，采样和 IPC 不能阻塞或拖崩物理步；`.npz` 字段名、分析脚本、监控 `/data` JSON 与前端 JS 之间必须契约互锁，杜绝单模块测试通过而联调静默失效 | 录制涉及桥接物理线程、采集线程、IPC 服务、RDK 轮询与 HTTP 监控端；任一端字段错配或线程锁缺失都会在联调时静默丢指标或崩溃 | `test_capture.py`（含 IPC 抗错与状态机竞态）、`test_analyze_recording.py`、`test_monitor_ui.py`（含 4 线程并发与 JS 语法检查） |
+| Q10 | 数值与运动学计算可复现、无静默降级：FK/雅可比/IK 必须对齐 RDK 坐标系（4 mm `grav_tcp` 偏移），参考基准锁定种子与模型哈希，拒绝 NaN/无效参考值；监控与优化热点禁止重复编译 XML 或把未收敛 IK 混入候选排序 | 7-DoF 冗余构型分析依赖精确工具系与归一化基准；未收敛 IK 混入排序或热点重复解析 XML 会直接误导构型结论并拖垮监控响应 | `test_manipulability.py`、`test_evaluate_candidates.py`、监控轮询延迟基准、权重 ±0.05 敏感性检验 |
+
+### 4.2 审查与改进过程
+
+代码审查按“行为冻结期先行收口等价项、离线全量审计后分批修复边界缺陷”的两阶段节奏推进：
+
+- **第一轮（Part 2 行为冻结期）**：在 Part 2 仿真收尾并发实跑期间，只执行等价重构与错误信息修正（P8–P13），改前备份原文件到 `/tmp/p4_backup`，每完成一个文件立即执行五项离线测试与核心模块导入检查，并用 `git diff` 核对改动范围；把涉及运行逻辑或失败路径的风险记入清单暂缓。
+- **第二轮（Part 3 离线完成后、全仓库审查）**：Part 2 仿真验收完成后，按“不触碰 B4 冻结控制参数、所有改动 100% 离线回归可验证”的边界执行两项收口：
+  1. 收口 Part 2 遗留的安全边界缺陷（P1 `--attempts >= 1` 校验、P2 顶层中止防二次 `'NoneType'` 与 `shutdown()` 守卫、P4 `measure_baseline()` 空样本守卫），并新增 `scripts/test_entry_and_guards.py`（6 cases）完成离线回归。
+  2. 对 Part 3 全部 12 个新增/修改模块（桥接录制、IPC、RDK 采集、降采样、录制入口、可操作性评分、离线分析、实时监控前后端、候选优化评估）执行逐行审计，将问题划分为“离线可验证直接修复”（P16–P26）与“涉及实机桥接时序/力矩行为或已校准基准、须上机验证故有意延后”（P27–P31），每次修复后均补充对应离线回归单测，并核对 `config.py` 与 `REPORT.md` 前三部分未受损。
+
+AI 在两轮中负责代码定位、缺陷判断、重构修复、离线单测编写与回归执行；人工负责确认质量标准、审定冻结边界与延后项，并完成最终实机回归与验收提交。
+
+### 4.3 问题清单（Part 2 + Part 3 全量，P1–P31）
+
+| 编号 | 文件:行号 | 问题描述 | 违反标准 | 严重程度 | 处理 |
+| --- | --- | --- | --- | --- | --- |
+| P1 | `starter_kit/run_assembly.py:30-32,103-105` | locate 加 insert 的 `--attempts` 无下限校验，0 或负值会跳过装配循环，随后 release 引用不存在的 `carry` 后失败；入口报告的成功/失败语义不清 | Q5、Q7 | 高 | 已修复：CLI 入口 `parser.error` 与 `run()` 入口 `ValueError` 双重校验（要求 `>= 1`），`test_entry_and_guards.py` 覆盖 |
+| P2 | `starter_kit/run_assembly.py:80-95,115-118`、`starter_kit/assembly/session.py:543-594` | 顶层 `except Exception` 后盲调 `retreat_up()`；若异常来自未连接、断连或故障，恢复动作会二次触发 `'NoneType'` / `SwitchMode(IDLE)` 错误并掩盖首因（`logs/assembly_20261129_013027.log` 与 `133525.log` 曾触发） | Q1、Q8 | 高 | 已修复：新增 `safe_status_summary()` / `can_retreat()`，未连接/断连/故障时记录状态并跳过 `retreat_up()`，`shutdown()` 守卫 `robot is None`，`test_entry_and_guards.py` 覆盖 |
+| P3 | `starter_kit/assembly/session.py:251-266` | `sim_loop` 用墙钟 `time.time()` 做上限。NRT 下可接受，但墙钟和状态时间戳混用；通信停顿或挂起时先按墙钟结束，可能让阶段语义从“仿真超时”变成“墙钟中断”，错误信息没有区分来源 | Q3、Q5 | 中 | 留待后续：更换计时来源会影响周期语义，须实机/仿真时序回归 |
+| P4 | `starter_kit/assembly/session.py:375-376` | `measure_baseline` 未检查样本数；极端停顿下可能取到 0 个样本并触发 NumPy 均值警告与 `NaN`，错误语义不如显式 `StageError` 清晰 | Q5、Q8 | 中 | 已修复：0 样本显式抛 `StageError`，避免 `RuntimeWarning` 与 `NaN` 写入 `self.base`，`test_entry_and_guards.py` 覆盖 |
+| P5 | `starter_kit/assembly/session.py:274-286` | 力守卫只检查平动力分量，未按 `force_axes` 约束生效范围；若后续启用转动轴，力矩异常不会被同一守卫覆盖。当前接触限幅在转动轴时也明确跳过，安全边界更应写清 | Q1、Q2 | 中 | 留待后续：扩守卫会改变现有行为，建议实跑冻结解除后按 force_axes 设计测试 |
+| P6 | `starter_kit/assembly/session.py:381-406` | MoveL 的参考关节位姿、加速度和 jerk 长字典在 `session.py`、`check_env.py`、`step2_contact.py` 重复；同一控制语义要改三处，容易漂移 | Q6 | 中 | 留待后续：提取共享常量需重建系统路径/避免辅助脚本耦合，值得做但不在冻结窗口 |
+| P7 | `starter_kit/assembly/session.py:349-358` | 夹爪开合按 0 到 255 数字输出线性映射，未显式检查目标宽度与传感器/模型可行域；`wait_sim(travel + 0.8)` 是经验等待而非到位确认 | Q1、Q5 | 中 | 留待后续：需要确认 GN01 是否提供宽度反馈，不能只改等待时间 |
+| P8 | `starter_kit/assembly/stages.py:77` | `_probe` 中 contact 类型未显式标注；`s.move_l` 前静态检查无法确认 contact 一定非空，读者需沿 hits 逻辑推断 | Q8 | 低 | 已修复：给 `contact` 加 `np.ndarray | None` 并在返回前断言，循环内不变 |
+| P9 | `starter_kit/assembly/stages.py:61-66,114-123` | 接触确认次数 3 在探测和下降中重复出现，语义依赖注释和上下文 | Q6 | 低 | 已修复：提取 `CONTACT_CONFIRM_HITS`，值保持 3，控制逻辑不变 |
+| P10 | `starter_kit/assembly/stages.py:100-102` | 错误信息说 expected 2 mm range，实际阈值是 4 mm norm，报告 1.3 又写半径均 ≤ 2 mm；失败排查时可能误判原因 | Q8 | 低 | 已修复：错误信息改为 “4 mm limit”，不改变触发条件 |
+| P11 | `starter_kit/assembly/session.py:5-9,431` | `vel_limits` 使用变量 `v`，与 wrench/velocity 多处缩写混用；生成器缺少精确返回类型 | Q6 | 低 | 已修复：改 `value` 并补 `Generator` 类型；不改变执行路径 |
+| P12 | `scripts/calibrate_wrench_envelope.py:36-41` | 函数名暗示返回 list，但实际接受 list 或 dict，类型约束弱 | Q6 | 低 | 已修复：返回类型改为 `Iterable[dict]`；解析逻辑不变 |
+| P13 | `starter_kit/assembly/config.py:133-135` | `MAX_CONTACT_WRENCH` 当前仍是占位值，实跑包络校准后必须替换；任何部署前运行都可能让限幅过松或过紧 | Q1、Q6 | 高 | 已解决：未削峰包络给出取值 `[3.2, 5.7, 13.1, 2.1, 1.2, 2.0]`；依据 `logs/envelope_20261128_210627.json` 等及终版四次运行包络 `114252.json`、`114815.json`、`115244.json`、`115735.json`，seed 1 到 4 全部通过 |
+| P14 | `starter_kit/assembly/faults.py:24-31` | `_field` 捕获过宽的 `Exception`，会把绑定层所有访问错误当成空字段；可能掩盖 SDK 数据结构变化 | Q5 | 中 | 留待后续：需要真实 RDK 事件对象/SDK 文档确认异常类型，缩窄异常分类不能凭猜测 |
+| P15 | `starter_kit/check_env.py:67-69,86-124` | 自检直接 `Enable()` 并发 MoveL，缺少状态路由和故障处理；作为开发辅助可接受，但不是装配系统的正式安全入口 | Q1、Q5 | 低 | 有意不改：该文件是 Starter Kit 原始环境自检，保持其轻量用途；正式装配路径已有故障路由 |
+| P16 | `starter_kit/sim_bridges/armgripper_mujoco_bridge.py:174-185` | `step_once()` 残留旧版 `rec.sample(...)` 调用（`BridgeRecorder` 已改为独立 1 kHz 采集线程），实录启动即抛 `AttributeError` | Q5、Q9 | 高 | 已修复：移除无效调用，仅保留 `super().step_once()` |
+| P17 | `scripts/record_task.py:148-199`、`starter_kit/recorder/rdk_capture.py:158-160` | 停录分支缩进错误（`--no-rdk` 不停录、`--no-sim` 崩溃）；RDK 异常漏停桥接录制；落盘超时静默退出码 0；0 样本 `stats()` 缺键导致 `KeyError` | Q5、Q8、Q9 | 高 | 已修复：修正缩进并加 `try/finally` 先停桥接再存 RDK；落盘未完成返非零退出码；统一 0 样本 `stats()` 契约；`test_capture.py` 覆盖 |
+| P18 | `scripts/analyze_recording.py:68-78` | 硬编码读取 `event_cycle` 而 `BridgeRecorder` 写 `event_sample_index`，真实带事件录制必抛 `KeyError` | Q9 | 高 | 已修复：兼容 `event_sample_index`/`event_cycle` 并补 `--log` 回填，`test_analyze_recording.py` 覆盖 |
+| P19 | `scripts/monitor_recording.py`、`scripts/monitor_ui.html` | 前后端双重契约错配（`ncon_tool` 传 `int` 而前端读 `.latest` 导致接触高亮永不触发；`q_norm` 传 `float` 而前端读 `.latest` 导致 7 关节条全空）；中文子指标将 `lin`/`iso` 误译为“直线度/同轴度” | Q8、Q9 | 高 | 已修复：统一兼容数值/对象格式、新增相对时钟 `t_rel`、修正中文子指标名，`test_monitor_ui.py` 与 HTTP 端到端验证通过 |
+| P20 | `scripts/monitor_recording.py:59-72,449-503` | `ThreadingHTTPServer` 多线程并发共享单个可变 `Evaluator`（`MjData`）无锁，多标签页或并发轮询可导致评分错乱或 C 层崩溃 | Q9、Q10 | 高 | 已修复：在 `LiveProvider`/`ReplayProvider` 与 `_jnt_range()` 加 `threading.Lock` 串行化访问，`test_monitor_ui.py` 新增 4 线程并发压测通过 |
+| P21 | `starter_kit/sim_bridges/bridge_ipc.py:124-166` | `BridgeIpcServer._serve()` 无 `try/except`，单次畸形包/断连/超时即杀死 IPC 线程；客户端单次 `recv(8192)` 截断大响应且精确 4096 字节请求可能阻塞超时 | Q5、Q9 | 高 | 已修复：服务端逐连接异常隔离与 JSON 完备性读取，客户端 `SHUT_WR` + 循环读至 EOF，`test_capture.py` 新增临时 Unix Socket 抗错/大包/4096B 测试通过 |
+| P22 | `starter_kit/sim_bridges/bridge_recorder.py:135-170,232,268-308` | `stop()` 异步切 `SAVING` 与 `start()` 存在竞态；采集线程未退出仍启动落盘；`_meta` 含 `_bridge` 时 `json.dumps` 崩溃且可覆写保留字段；失败遗留 `.part` | Q2、Q5、Q9 | 高 | 已修复：新增 `_state_lock` 同步切 `SAVING`、检查线程退出、过滤私有键并保护保留键、失败清理 `.part`，`test_capture.py` 覆盖 |
+| P23 | `scripts/monitor_recording.py`、`scripts/monitor_ui.html:557-664` | 每次 `/data` 重载 XML 且重算全量序列未做 60 s 切片；`window_stats` 非 NaN 安全；前端竖直关节条上下颠倒且 `fetch` 无超时导致服务卡死时 `OFFLINE` 失效 | Q1、Q3、Q5、Q10 | 中 | 已修复：缓存限位与评分序列、按时间滑窗截取 60 s（单次 `/data` 11.4 ms）、`nanmin/nanmean/nanmax`、修正竖条方向与 `AbortController` 超时，`test_monitor_ui.py`（含 `node --check`）通过 |
+| P24 | `starter_kit/recorder/downsample.py:23-41`、`starter_kit/recorder/rdk_capture.py:101-122` | `rate_stats()` 硬编码 `sim_rate_hz=0.0` 并把 `t_wall` 回跳误标为 `sim_backwards`；`record_task.py` 阈值文案 950/990 Hz 不一致；`RdkCapture` 静默吞状态轮询错误且 `jump_events` 无界 | Q4、Q5、Q8 | 中 | 已修复：支持传入 `t_sim` 实算仿真率与 `wall_backwards`/`sim_backwards`、对齐 990 Hz 文案、新增 `status_errors` 计数与 `jump_events` 1000 条上限，`test_capture.py` 覆盖 |
+| P25 | `starter_kit/assembly/manipulability.py:106,165-186,295-303,354` | 重建场景路径误拼 `starter_kit/starter_kit/hex_example`；用 `jnt_dofadr` 索引 `qpos`；未校验有限值与正 `p95`；自定义模型误写默认模型哈希 | Q5、Q10 | 中 | 已修复：修正路径、新增 `qposadr` 与有限值/`p95` 校验、自定义模型标 `"custom"`，不改评分数值，`test_manipulability.py` 8/8 通过 |
+| P26 | `scripts/analyze_recording.py`、`scripts/evaluate_config_candidates.py` | 分析脚本零 `dt` 除零、单次分析 3 次编译 XML、RDK 对齐右偏、畸形 `stage:` 崩溃；优化脚本 `optimize_nullspace` 未检查初始投影收敛、单维敏感性基线跨关键点对比、缺 body ID 守卫 | Q5、Q8、Q10 | 中 | 已修复：零 `dt` 过滤、单次复用 `Evaluator`、最近邻 RDK 对齐、畸形标签守卫、`ik0` 收敛回退与单维基线对齐，`test_analyze_recording.py` 与 `test_evaluate_candidates.py` 均通过 |
+| P27 | `starter_kit/sim_bridges/bridge_recorder.py:94-101,229-266`、`armgripper_mujoco_bridge.py:153-154` | 1 kHz 采集线程与 2 kHz 物理步无锁并发读 `MjData` / `mj_contactForce` 及 `_attached` 集合，极端时序下可能产生跨步撕裂或并发异常 | Q3、Q9 | 高 | 已复现并彻底修复：首次完整基线实录（`rec_20261130_020126_baseline_seed1`）在第 26 样本即精确复现本项预判的跨线程 `data.contact[contact_index]` `IndexError`；进一步 5 s 联调（`rec_20261130_022119_smoke_fix3`）证实 `WaitForRobotCommands(100)` 持有 Python GIL。随后将 `GravMujocoBridge` 切回同步 2 kHz 物理步 `record_step()` + `write_1khz` 2:1 抽取（零跨线程读 `MjData`、零 GIL 争抢），经 `test_capture.py`（11/11 PASS）与完整 372 s 实跑基线（`rec_20261130_022931_baseline_seed1`，`error=None`，`missed_slots=0`，`sim_rate=1000.0 Hz`）验证彻底消除 |
+| P28 | `starter_kit/sim_bridges/rizon_mujoco_bridge.py:455-461` | 早期非阻塞模式试验中 `WaitForRobotCommands()` 超时分支曾将 Part 2 的 PD 保持 `_tracking_torques()` 改为开环保持 `_studio_command`，通信超时时无法稳定保持位姿 | Q1、Q8 | 高 | 已修复：随非阻塞模式（`command_wait_ms=0`）移除，超时分支已恢复调用 `_tracking_torques()` 做 PD 保持并标记 `is_local=True`，经 372 s 完整基线实跑验证通过 |
+| P29 | `starter_kit/assembly/manipulability.py:247-248,271,277`、`score_refs.json:36-38` | `sa` 已对 `L * Ja` 做 SVD，返回值 `s_ang`/`smin_ang` 又乘了一次 `L`（原始量纲差 `16.67×`）；因 `score_refs.json` 同步校准，归一化 `subs["ang"]` 与综合分 `score` 数值完全抵消不变，但改 `L` 会失准 | Q6、Q10 | 高 | 留待基准重校：修复会改变 `score_refs.json` 中 `p95["s_ang"]` 原始值（综合分不变），待下一轮重校准同步更新 |
+| P30 | `starter_kit/sim_bridges/bridge_recorder.py:204-224,241`、`rizon_mujoco_bridge.py:370-381,478-486` | 原独立采样线程（`threaded=True`）的 `time.time()` 休眠漂移已随该线程采样路径移除而消除；剩余待查项为 `latest_command_index` 在连上 Studio 后恒为 `-1`、`_observe_command()` 把静止期相同力矩误判为过期、`_sleep_to_realtime()` 允许 1 s 无节流追步 | Q3、Q8、Q9 | 中 | 留待桥接回归：其余三项涉及 2 kHz 桥接指令跟踪与实时追步调度，须连桥接实测 |
+| P31 | `bridge_recorder.py:20-22`、`manipulability.py:39`、`evaluate_config_candidates.py:57` | `TCP_OFFSET_M`、`BOLT_BODY`、`REF_JNT_POS` 跨文件重复定义（与 Part 2 P6 同类） | Q6、Q9 | 低 | 留待后续：跨 `sim_bridges/` 与 `assembly/` 抽取公共常量需统一导入路径，避免影响独立脚本运行 |
+
+### 4.4 验证
+
+核心模块导入检查通过。在 `starter_kit` 目录下以 `../.venv/bin/python` 逐项复跑全部 11 个离线测试脚本（`test_seat_logic.py`、`test_jam_recovery.py`、`test_release.py`、`test_force_limit.py`、`test_fault_classification.py`、`test_entry_and_guards.py`、`test_capture.py`（11 cases）、`test_manipulability.py`、`test_analyze_recording.py`、`test_monitor_ui.py`（8 cases）、`test_evaluate_candidates.py`，`test_wiggle.py` 需连接机器人不纳入离线集合），全部 PASS；并完成真实 372 s 桥接完整装配基线实跑验证（`rec_20261130_022931_baseline_seed1`，抽取后 `61,153` 样本、`sim_rate_hz = 1000.0 Hz`、`missed_slots = 0`、`error = None`）。`starter_kit/assembly/config.py` 中已验收的 Part 2 控制参数未做修改。
+
+### 4.5 后续建议
+
+1. 后续在真实仿真桥接与 Elements Studio 环境优先回归 P30 剩余项（指令序号跟踪与实时追步节流），并在解除 Part 2 参数冻结后对优化构型参数执行 `--compare` 实机对比回归。
+2. 结合下一轮构型基准重校准同步修复 P29（取消 `s_ang`/`smin_ang` 对 `L` 的二次乘法并重新生成 `score_refs.json`）。
+3. 后续集中清理 Part 2 与 Part 3 的中低风险结构债务：按 `force_axes` 扩展六维力守卫（P5）、确认 GN01 宽度反馈后改进夹爪等待策略（P7）、依据实机 RDK 事件类型缩窄 `faults._field` 异常捕获（P14）、对齐计时来源（P3），并将 `REF_JNT_POS`、`TCP_OFFSET_M`、`BOLT_BODY` 等公共常量收敛到统一配置模块（P6、P31）。
