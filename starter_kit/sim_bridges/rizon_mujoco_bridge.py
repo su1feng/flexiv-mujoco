@@ -190,6 +190,7 @@ class RizonMujocoBridge:
         local_control: bool = False,
         with_gripper: bool = False,
         model: mujoco.MjModel | None = None,
+        command_wait_ms: int = 100,
     ) -> None:
         self.logger = spdlog.ConsoleLogger("RizonMujoco")
         self.robot_sn = normalize_robot_sn(robot_sn)
@@ -244,6 +245,13 @@ class RizonMujocoBridge:
         self.dq_des = np.zeros(JOINT_DOF, dtype=np.float64)
         self._reset_hold_cycles = 0
         self.gripper_width_des = GRIPPER_OPEN_WIDTH if with_gripper else None
+        self.command_wait_ms = int(command_wait_ms)
+        if self.command_wait_ms <= 0:
+            raise ValueError(f"command_wait_ms must be > 0, got {self.command_wait_ms}")
+        self._studio_command = np.zeros(JOINT_DOF, dtype=np.float64)
+        self._studio_command_wall: float | None = None
+        self._studio_command_repeat_count = 0
+        self._studio_command_is_local = True
 
         mode = "local PD" if local_control else "Elements Studio torques"
         gripper_note = " + GN01 gripper" if with_gripper else ""
@@ -352,6 +360,22 @@ class RizonMujocoBridge:
             self.data.ctrl[act_id] = np.clip(tau[i], lo, hi)
         self._apply_gripper_command()
 
+    def _observe_command(self, torques, *, is_local: bool = False) -> None:
+        """Cache Studio commands and record their freshness."""
+        now = time.time()
+        tau = np.asarray(torques, dtype=np.float64).reshape(-1)[:JOINT_DOF]
+        if (
+            not is_local
+            and self._studio_command_wall is not None
+            and np.array_equal(tau, self._studio_command)
+        ):
+            self._studio_command_repeat_count += 1
+            return
+        self._studio_command = tau.copy()
+        self._studio_command_wall = now
+        self._studio_command_repeat_count = 0
+        self._studio_command_is_local = is_local
+
     def _apply_gripper_command(self) -> None:
         if not self.with_gripper or self.gripper_act_id is None:
             return
@@ -407,7 +431,9 @@ class RizonMujocoBridge:
                 self._update_gripper_from_digital_outputs(
                     list(self.user_node.robot_commands().digital_outputs)
                 )
-            self._apply_torques(self._tracking_torques())
+            tau = self._tracking_torques()
+            self._apply_torques(tau)
+            self._observe_command(tau, is_local=True)
             self._reset_hold_cycles = max(0, self._reset_hold_cycles - 1)
         elif self.local_control:
             if connected:
@@ -415,20 +441,28 @@ class RizonMujocoBridge:
                 self._update_gripper_from_digital_outputs(
                     list(self.user_node.robot_commands().digital_outputs)
                 )
-            self._apply_torques(self._tracking_torques())
+            tau = self._tracking_torques()
+            self._apply_torques(tau)
+            self._observe_command(tau, is_local=True)
         elif connected:
-            if self.user_node.WaitForRobotCommands(100):
+            if self.user_node.WaitForRobotCommands(self.command_wait_ms):
                 self._update_gripper_from_digital_outputs(
                     list(self.user_node.robot_commands().digital_outputs)
                 )
-                self._apply_torques(self.user_node.robot_commands().target_drives)
+                tau = self.user_node.robot_commands().target_drives
+                self._apply_torques(tau)
+                self._observe_command(tau)
             else:
                 self.logger.warn("WaitForRobotCommands() timeout, holding pose")
                 self.q_des = np.array(q, dtype=np.float64)
                 self.dq_des[:] = 0.0
-                self._apply_torques(self._tracking_torques())
+                tau = self._tracking_torques()
+                self._apply_torques(tau)
+                self._observe_command(tau, is_local=True)
         else:
-            self._apply_torques(self._tracking_torques())
+            tau = self._tracking_torques()
+            self._apply_torques(tau)
+            self._observe_command(tau, is_local=True)
 
         self.last_connected = connected
         mujoco.mj_step(self.model, self.data)
@@ -436,12 +470,13 @@ class RizonMujocoBridge:
         self.servo_cycle += 1
 
     def _sleep_to_realtime(self, next_tick: float) -> float:
+        now = time.perf_counter()
         next_tick += self.physics_period
-        remaining = next_tick - time.perf_counter()
+        if next_tick < now - 1.0:
+            return now
+        remaining = next_tick - now
         if remaining > 0:
             time.sleep(remaining)
-        else:
-            next_tick = time.perf_counter()
         return next_tick
 
     def run(self, on_step=None) -> None:

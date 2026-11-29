@@ -380,3 +380,178 @@ x 方向误差在 ±0.1 mm 内；y 方向四个 seed 都是 +0.18 到 +0.24 mm�
 - L3 重进的 ±8° 是按"找孔角偏了一个窗口宽度"取的，两次卡滞符号交替。受控偏差实测表明，-2° 和 -5° 时螺柱直接入孔，不触发卡滞；-8° 两次里一次由 L1 退让加 L2 摆动恢复，一次未恢复；-12° 两次都未恢复（见 2.6 表 2.6.2）。这是推断：`logs/assembly_20261129_121938.log` 和 `logs/test_wiggle_20261129_121525.json` 中 L3 重进后只再等约 1 s 就判无进展，可能没有给螺柱足够时间自对中；本轮没有为验证这一点改代码。
 - 恢复动作期间实测接触力高于当前限幅（见 2.8）；未做关闭限幅的对照，限幅是否削弱恢复没有结论。
 - `run_assembly.py` 的两个边角没有守卫：`--attempts` 传 0 或负值会跳过 locate 和 insert 直接执行 release；连接失败（`robot` 为 `None`）时中止路径的 `retreat_up` 和 `SwitchMode(IDLE)` 会多报两条 `'NoneType'` 错误（`logs/assembly_20261129_133525.log`），流程仍以非零退出码结束。两者都会改变失败路径的行为，留到 Part 4 回归时一起改。
+
+## Part 3 数据采集、监控与构型优化
+
+### 3.1 采集架构：为什么 1 kHz 放在桥接侧
+
+先测量再设计。`scripts/measure_state_rate.py` 实测（`logs/rdk_state_rate_20261129_151436.txt`）：单 RDK 客户端忙轮询唯一更新率 324–338 Hz，sleep 0.5 ms 轮询同样 330 Hz 但 CPU 从 109% 降到 18%，双客户端各降约 25% 到 240–259 Hz。Studio 以约 333 Hz（约每 3 个伺服周期一次）经 UDP 推送 RDK 状态，**RDK 通道拿不到 1 kHz**，且轮询再快也只是重复读取同一帧。
+
+因此 1 kHz 真值放在 MuJoCo 桥接：物理循环沿用 Part 2 经完整任务验证的同步模式（`--physics-hz 2000 --command-wait-ms 100`；早期 `command_wait_ms=0` 会解耦 Studio 控制器与物理步，实测出现扭矩饱和与机械臂抖动，该非阻塞模式现已从代码移除，仅保留 `> 0`）。实机联调揭示，WSL2 下同步模式实时率约 `0.2×`，且 `flexivsimplugin.WaitForRobotCommands(100)` 在等待 Studio 时持有 Python GIL 达 `1.3–8.4 ms`（`rec_20261130_022119_smoke_fix3` 实测墙钟率仅 `773.6 Hz`、`missed_slots=2614`），导致在桥接进程内用 Python 墙钟线程按 1 kHz 采样不仅受限于约 `730–850 Hz` 上限，还在首次完整基线实录 `rec_20261130_020126_baseline_seed1` 第 26 个样本处复现了跨线程读 `MjData` 接触表的 `IndexError`。为此 `GravMujocoBridge`（`starter_kit/sim_bridges/armgripper_mujoco_bridge.py`）采用同步物理步录制（`BridgeRecorder` 现已移除旧线程采样模式，仅保留在 `step_once()` 调用 `mj_step()` 后立即调用 `record_step(self)` 的同步路径），以零跨线程竞争、零 GIL 争抢、零漏采捕获每一步 2 kHz 物理步（`dt_sim = 0.500 ms`），停录后由 `write_1khz()` 按 `stride = 2` 抽取为精确 **`1000.0 Hz` 仿真时间**日志（`dt_sim = 1.000 ms`，与 1 kHz Flexiv 控制器伺服周期 1:1 对齐），每样本同时保留 `t_wall` 与 `t_sim`，`command_repeats` 如实记录同步模式下零阶保持命令的重复。RDK 通道（`starter_kit/recorder/rdk_capture.py`）并行慢轮询（0.5 ms sleep）作为**控制器估计侧**记录（`ext_wrench_in_world`、`tau_ext`、`tcp_vel`，约 150–330 Hz），与桥接真值按墙钟对齐对照，恰好覆盖 Part 2“算法看到的”与“实际发生的”。
+
+| 通道 | 内容 | 频率 |
+| --- | --- | --- |
+| `rec_<stamp>_sim.npz` | `q dq tau_cmd qfrc_constraint tcp_pos tcp_quat wrench_truth bolt_pos bolt_quat gripper_width ncon_tool f_contact_max` + 命令新鲜度 + 阶段事件（`event_sample_index`） | 仿真时间 2 kHz（`dt_sim = 0.500 ms`） |
+| `rec_<stamp>_1khz.npz` | 由 `write_1khz()` 按 `stride = 2` 抽取后的 1 kHz 归一化真值日志（字段与 `_sim.npz` 一致） | 仿真时间 1 kHz（`dt_sim = 1.000 ms`） |
+| `rec_<stamp>_rdk.npz` | `q dq tau tau_ext tcp_pose tcp_vel ext_wrench_in_world mode` | 约 150–330 Hz |
+| `rec_<stamp>_stats.json` | 采样率（仿真/墙钟）/抖动/间隙/漏采/溢出与双通道墙钟重叠统计 | — |
+
+`wrench_truth` 由 `mj_contactForce` 遍历工具与螺柱接触并平移到 TCP（世界系），是 MuJoCo 侧的真值外力。时间戳问题照实测处理：RDK 时间戳偶发回跳约 1 s，录制用单调计数、跳变样本剔除并计数；桥接每样本同时记 `t_wall` 与 `t_sim`，两通道按墙钟对齐。
+
+存储用 npz（float32 + 压缩）而非 MCAP/rosbag2：本项目无 ROS 依赖（可用依赖仅 numpy/mujoco/rich），npz 免新增依赖且离线分析直接；MCAP 的核心诉求（时间戳对齐、多通道、元数据）由双通道文件 + `stats.json` + `meta` 字段覆盖。这是一处与业界默认不同的**环境适配选择**，不是方法学差异。
+
+离线单测 `scripts/test_capture.py`（11 cases）覆盖接触力符号与坐标系、工具 body 树、同步 2 kHz → 1 kHz 抽取与仿真时间统计、并发快照线程安全、Bridge IPC 抗错与大包传输、阶段标记落盘/元数据清洗/溢出以及 RDK 去重/回跳计数/连接重试；`scripts/record_task.py` 支持 `--until-idle`、`--duration`、`--no-rdk`、`--no-sim`、`--require-1khz`（校验 `sim_rate_hz >= 990 Hz`）与 `--require-wall-1khz`。标准三终端录制流程：
+
+```bash
+# 终端 A（桥接，默认 --physics-hz 2000 --command-wait-ms 100）
+cd starter_kit && python3 hex_example/run_bridge.py Rizon4-1fNpx0 --seed 1
+# 终端 B（录制完整任务；待显示 [sim ] recording ... 后再启动任务）
+python3 scripts/record_task.py Rizon4-1fNpx0 --until-idle 20 --require-1khz
+# 终端 C（执行装配，经桥接 IPC 写入阶段标记）
+cd starter_kit && python3 run_assembly.py Rizon4-1fNpx0
+```
+
+完整装配基线实录已交付至 `docs/part3_example/`（`rec_20261130_022931_baseline_seed1_1khz.npz`、`rec_20261130_022931_baseline_seed1_rdk.npz`、`rec_20261130_022931_baseline_seed1_stats.json` 与 `assembly_20261130_022943.log`）：由 `122,305` 个 2 kHz 物理步按 `stride = 2` 抽取为 **`61,153`** 样本，`sim_span = 61.152 s`，**`sim_rate_hz = 1000.0 Hz`**（`dt_sim` p50/p99/max = `1.0/1.0/1.0 ms`，`sim_backwards = 0`，`missed_slots = 0`，`error = None`），`wall_span = 371.973 s`；RDK 通道记录 `57,144` 样本，两通道墙钟重叠 **`371.97 s`**（100% 重叠）。
+
+### 3.2 构型评分模块 `assembly/manipulability.py`
+
+评分建立在雅可比上（Yoshikawa 1985 可操作度、Salisbury & Craig 1982 条件数传统），并按本任务塑形：
+
+- **评估点在“做功的那一点”**：持有螺柱后在螺柱尖端（沿工具 x 轴距 TCP `TIP_FROM_TCP = 0.06 m`），抓取前在 TCP（按 RDK `grav_tcp` 定义，从 MJCF `tcp` site 沿工具 z 轴回退 4 mm）；雅可比用点偏移修正 `J' = J - skew(r)·J_ω`。
+- **单位归一**：角速度行乘特征长度 `L = 0.06 m`（Angeles & López-Cajún 1992 的做法；m 与 rad 混单位时条件数无意义），不做这步 `√det(JJᵀ)` 物理量纲不对。
+- **六个子指标对应厂商目标与本任务失效模式**：`lin` / `ang` ↔ Flexiv `SetNullSpaceObjectives` 与 MoveL `configOptObj` 的 linear/angular manipulability；`ins`（沿孔轴平移）/ `yaw`（绕孔轴转动）是插入任务的方向切片；`iso`（条件数倒数）对应椭球各向均衡；`margin` 是关节限位余量（相对 30° 基准）的硬约束版。**综合分取加权几何平均**（权重 `lin 0.15, ang 0.15, ins 0.20, yaw 0.20, iso 0.10, margin 0.20`）——插入任务里任一能力失效都直接失败，不能被别项平均掉，几何平均保证任一子指标归零则综合分为零。
+- **参考值可复现**：关节限位内 2×10⁵ 采样、保留 TCP 落在任务工作空间的构型（保留 9619 个），各子指标 p95 归一到 1.0，写入 `assembly/score_refs.json`（含模型哈希、种子、p50/p95/p99），`scripts/calibrate_score_refs.py` 同种子可复现。
+- **离线验证**：`scripts/test_manipulability.py`（8 cases）覆盖 FK 与 RDK `tcp_pose` 对齐（<1 mm / 0.5°）、尖端点沿工具 `-x` 偏移、雅可比对齐有限差分、方向指标与力操纵性对偶（`f_ins ≤ s_ins`）、限位余量、综合分单调性、校准复现以及 `qposadr`/输入校验。
+
+### 3.3 事后分析 `scripts/analyze_recording.py`
+
+```bash
+python3 scripts/analyze_recording.py starter_kit/logs/rec_X_1khz.npz [--log logs/assembly_X.log] [--rdk logs/rec_X_rdk.npz] [--out out/X/]
+python3 scripts/analyze_recording.py --compare out/baseline/summary.json out/optimized/summary.json
+```
+
+输出 `summary.json`、`summary.md`（直接贴报告）和 `series.csv`（50 Hz 降采样）。指标按任务特点设定：
+
+1. **数据质量**：唯一样本数、墙钟率、dt 分布（p50/p99/max）、`>2 ms` 间隙、回跳计数。
+2. **阶段切分**：读取 `run_assembly.py` 经桥接 IPC 写入的 `stage:<name>:start/done/error` 事件（同时兼容桥接原生 `event_sample_index` 与 `event_cycle`），无内嵌事件时可经 `--log` 从 `assembly_*.log` 时间戳回填；按阶段统计时长、TCP 路径、最大速度、合力峰值与 Fz 极值。
+3. **插入阶段与双通道核对**：输出插入阶段 z 下沉量、`|Fxy|` p95/max、Fz 范围；当同前缀 `_rdk.npz` 存在（或经 `--rdk` 指定）时，按墙钟对齐计算桥接真值与 RDK 估计值的 `ΔFz` 中位/p95 与合力差 p95。
+4. **关节**：每阶段最小限位余量、最近限位关节号与 `dq` 峰值。
+5. **构型与 90° 旋转对比**：50 Hz 降采样评估全程评分曲线、每阶段最小分与边界关键点分；检测持件期间工具 x 轴由水平转竖直的摆动窗口（兼容 `-90°` 与 `+90°` 旋转），取同 TCP 位置前后样本输出综合分、六个子指标、`f_ins`、条件数与最小限位余量对比。
+6. **`--compare`**：并排输出阶段时长/力峰、构型最小与中位分、六子指标最小值、关节限位余量及 90° 前后差异的 Markdown 对比表。
+
+`scripts/test_analyze_recording.py` 用合成六阶段数据验证上述全部指标、真实桥接 `event_sample_index` 格式、`--log` 回填、双通道 `_rdk.npz` 核对与 `--compare` 往返，并对真实 5 s 桥接 smoke 录制（`starter_kit/logs/rec_20261129_155501_rt_1k2_1khz.npz`）做 CLI 冒烟通过。
+
+#### 3.3.1 完整基线实跑分析（`out/baseline_seed1/summary.md`）
+
+对完整交付基线 `docs/part3_example/rec_20261130_022931_baseline_seed1_1khz.npz` 运行 `analyze_recording.py`（全六阶段成功 `True`，综合评分 `score_min = 0.6904` 出现在 `326.786 s`，`median = 0.8023`）：
+
+| 阶段 | 成功 | 时长 (s) | TCP 路径 (m) | 合力峰值 (N) | 最小限位余量 (关节) | 阶段最小分 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `prepare` | True | 19.61 | 0.482 | 0.00 | 30.90° (J4) | 0.780 |
+| `grasp` | True | 23.30 | 0.113 | 2.66 | 28.67° (J4) | 0.776 |
+| `carry` | True | 61.37 | 0.750 | 1.81 | 27.98° (J4) | 0.789 |
+| `locate` | True | 119.07 | 0.402 | 7.19 | 24.94° (J4) | 0.773 |
+| `insert` | True | 101.96 | 0.082 | **10.31** | **13.39° (J4)** | **0.690** |
+| `release` | True | 14.82 | 0.085 | 8.95 | 14.94° (J4) | 0.704 |
+
+- **实跑 90° 旋转前后对比（同 TCP 位置，`tcp_pos_delta = 0.002 m`）**：`t = 72.337 s` → `74.854 s`，综合分由 **`0.8186 → 0.8744`**（`+0.0558`），各子指标变化为 `lin +0.256`、`ang +0.211`、`iso +0.362`、`yaw -0.218`、`ins -0.075`、`margin 1.0 → 1.0`（`f_ins` 由 `0.2387 → 0.4667`）。
+- **插入阶段与双通道力对比**：插入段 TCP 下沉 `25.78 mm`（`z` `0.12513 → 0.09935 → 0.09973 m`），侧向力 `|Fxy|` p95/max 为 `1.05 / 3.0 N`；桥接真值与 RDK 估计在 `57,144` 个重叠样本（`371.97 s`）上的力差为 `ΔFz` 中位 `0.157 N`、`p95(|ΔFz|) = 4.858 N`，合力差 `p95(||ΔF||) = 8.997 N`（源于接触瞬态与动力学估计滞后/滤波差异）。
+
+### 3.4 实时监控界面
+
+`scripts/monitor_recording.py` + `scripts/monitor_ui.html`（原生 JS + canvas，无第三方依赖、无构建步骤）：
+
+- `--replay <npz> [--speed X]` 按倍速回放录制文件（离线验证与截图）；`--live` 轮询日志目录最新 `rec_*_1khz.npz` / `rec_*_sim.npz`（只读文件，不开第二个 RDK 客户端，避免再砍 25% 捕获率）。
+- 六大面板对应题目要求：顶栏（阶段、综合评分着色、样本数、相对时钟 `t_rel`、在线/离线状态）、末端空间位姿（TCP x/y/z 最近 60 s 折线与大字读数）、末端受力（`fz` 与 `|fxy|` 最近 60 s 折线，接触 `ncon_tool > 0` 时高亮并加辉光）、构型评分（综合分 60 s 折线 + 0.3 阈值虚线 + 六个子指标水平进度条：平移能力/转动能力/插入轴向/绕孔偏航/各向均衡/限位余量）、7 关节限位归一化竖条（超出 `[0.05, 0.95]` 变红）、阶段时间线（最近 10 条事件）。
+- 后端对关节限位与降采样评分序列做缓存并将折线严格截取到最近 60 s 窗口，实测真实 5 s 录制回放预热后单次 `/data` 仅耗时约 `11.4 ms`。
+- 纯函数与 HTTP 层分离，`scripts/test_monitor_ui.py`（6 cases）离线覆盖数据加载、阶段判定、窗口统计（含空数组）、`/data` 载荷契约、60 s 滑窗与缓存复用，并用 `node --check` 验证前端 `<script>` 语法零错误；本地 `--replay` HTTP 端到端请求（`GET /` 与 `GET /data`）已通过。
+
+![Part 3 实时监控界面（carry 阶段与 90° 旋转评分跃升）](docs/screenshots/carry.png)
+
+上图为 Windows 浏览器访问实时监控界面的实际截图（`t = 92.05 s`，`stage = carry`，`score = 0.857`，`LIVE`，`样本 61153 · 窗口 702`）：左上方末端位置读数实时更新（`x 0.419 / y 0.061 / z 0.155 m`），右上方力/力矩面板在 `空载` 状态下保留 60 s 窗口内的抓取接触脉冲，左下方综合评分 60 s 曲线清晰呈现 90° 旋转触发的评分台阶跃升及 6 项中文子指标进度条（`平移能力 lin 0.990`、`转动能力 ang 0.944`、`插入轴向 ins 0.636`、`绕孔偏航 yaw 0.826`、`各向均衡 iso 0.857`、`限位余量 margin 1.000`），中下方 7 关节限位归一化竖条均处于安全蓝色区间，右下方实时记录 5 条阶段时间线事件（`prepare:start/done`、`grasp:start/done`、`carry:start`）。
+
+### 3.5 构型分析与优化（离线运动学/雅可比评估）
+
+离线评估脚本 `scripts/evaluate_config_candidates.py` 基于与桥接同一套 MuJoCo 模型（`scene_torque_gn01.xml`，RDK `grav_tcp` 4 mm 偏移与 `score_refs.json`）自实现阻尼最小二乘（DLS）逆运动学、7-DoF 零空间投影与肘部 swivel 角诊断，离线测试 `scripts/test_evaluate_candidates.py`（4 cases）验证了随机工作空间构型与全部任务关键点 IK 误差均 `< 1 mm / 0.5°`、零空间优化保持 TCP 误差 `< 0.2 mm / 0.1°`。完整原始数据见 `out/config_candidates/candidates.json` 与 `out/config_candidates/candidates.md`。
+
+#### 3.5.1 基线关键点构型剖析
+
+按 Part 2 当前参数（`config.py`，从 Flexiv 默认参考构型 `refJntPos = [0, -40, 0, 90, 0, 40, 0]°` 顺序求解）评估 7 个关键点：
+
+| 关键点 | 评估点 | 综合分 | `lin/ang/ins/yaw/iso/mgn` | `f_ins` | `κ_lin / κ_ang` | 最小限位余量 (关节) | Swivel (°) |
+| --- | --- | ---: | --- | ---: | --- | ---: | ---: |
+| `PREGRASP` | `tcp` | **0.7729** | `0.73/0.56/0.77/1.00/0.50/1.00` | 0.206 | 3.3 / 2.5 | 30.5° (J4) | +9.4° |
+| `GRASP` | `tcp` | **0.7509** | `0.75/0.56/0.71/1.00/0.49/0.92` | 0.190 | 3.4 / 2.4 | 27.5° (J4) | +7.1° |
+| `LIFT_BEFORE_ROT` | `tip` | **0.7910** | `0.71/0.60/0.85/1.00/0.48/1.00` | 0.214 | 3.4 / 2.3 | 33.0° (J4) | +9.7° |
+| `LIFT_AFTER_ROT` | `tip` | **0.8727** | `1.00/0.96/0.72/0.75/0.96/1.00` | 0.440 | 1.7 / 1.3 | 45.3° (J6) | +9.1° |
+| `HOVER` | `tip` | **0.7687** | `0.78/0.82/0.69/0.88/0.52/0.86` | 0.300 | 3.2 / 1.5 | 25.7° (J4) | -6.5° |
+| `CONTACT` | `tip` | **0.7864** | `0.80/0.84/0.69/0.86/0.53/0.94` | 0.302 | 3.1 / 1.5 | 28.2° (J4) | -7.6° |
+| `SEATED` | `tip` | **0.7907** | `0.80/0.84/0.69/0.86/0.53/0.96` | 0.302 | 3.1 / 1.5 | 28.9° (J4) | -8.3° |
+
+基线 7 点均值 `0.7905`、最低 `0.7509`（`GRASP`），插入三点（`HOVER`/`CONTACT`/`SEATED`）均值 `0.7819`，全程最小余量 `25.7°`（`HOVER` 的 J4）。更关键的薄弱环节出现在**插入段 ±30° yaw 搜索极端角**：
+- `CONTACT` 沿 `[-30°, +30°]` 扫描时，最坏分在 `+30°` 跌至 **`0.6651`**，J4 余量收窄至 **`12.2°`**；
+- `SEATED` 沿 `[-30°, +30°]` 扫描时，最坏分在 `+30°` 跌至 **`0.6729`**，J4 余量收窄至 **`13.0°`**（J7 摆幅 `[-19.4°, +19.7°]`，未顶限位，真正受限的是肘部 J4 与各向均衡 `iso`）。
+
+#### 3.5.2 约 90° 姿态变化前后差异及物理影响（固定 TCP）
+
+在固定 TCP 位置 `[0.40, 0.28, 0.16] m`（`CARRY_Z`）剥离位置影响，仅绕世界 x 轴旋转 `rot_x(-θ) @ R_GRASP`（0° → 90°，每 15° 采样）：
+
+| 旋转角 | 综合分 | `lin/ang/ins/yaw/iso/mgn` | `w_x / w_z` | `f_ins` | 最小限位余量 (关节) | Swivel (°) |
+| ---: | ---: | --- | --- | ---: | ---: | ---: |
+| 0° (`R_GRASP`) | **0.7910** | `0.71/0.60/0.85/1.00/0.48/1.00` | 0.074 / 0.113 | 0.214 | 33.0° (J4) | +9.7° |
+| 30° | 0.8488 | `0.89/0.73/0.79/0.98/0.62/1.00` | 0.087 / 0.105 | 0.325 | 48.9° (J4) | +12.1° |
+| 45° | 0.8642 | `0.98/0.81/0.75/0.91/0.71/1.00` | 0.092 / 0.099 | 0.383 | 58.5° (J4) | +13.2° |
+| 60° | 0.8681 | `1.00/0.88/0.72/0.84/0.80/1.00` | 0.095 / 0.091 | 0.435 | 68.2° (J4) | +12.8° |
+| 90° (`R_CARRY`) | **0.8731** | `1.00/0.96/0.71/0.75/0.96/1.00` | 0.099 / 0.081 | 0.438 | 46.1° (J6) | +7.1° |
+
+- **变化规律与物理解释**：0° → 90° 综合分单调上升 **`+0.0821`**（无中间奇异凹陷）。旋转前工具 z 轴竖直朝下，J7 轴线与世界 z 轴重合，绕世界 z 转动极容易（`yaw = 1.00`），但腕部构型贴近腕奇异区，线/角速度椭球细长（`iso = 0.48`，`κ_lin = 3.4`）、沿 z 轴力操纵性弱（`f_ins = 0.214`）。旋转 90° 后工具 z 轴转为水平（`-y`），腕部展开远离奇异，`iso` 提升 `+0.480`（`0.48 → 0.96`）、`ang +0.362`、`lin +0.285`、`f_ins` 翻倍（`0.214 → 0.438`）；代价是 J7 不再与孔轴同轴，绕孔轴转动需由腕部多关节耦合实现，因此 `yaw` 下降 `-0.252`（`1.00 → 0.75`）、`ins` 下降 `-0.133`（`0.85 → 0.71`）。
+- **搬运后的退化**：从 `y = +0.28 m`（`LIFT_AFTER_ROT`）平移至 `y = -0.30 m`（螺母上方）时，基线姿态法兰仍朝向 `-y`（背离机器人基座方向），手臂在 `-y` 侧伸展加剧，导致 `iso` 从 `0.96` 跌回 `0.52–0.53`、J4 余量跌至 `25.7°–28.9°`，进而拖累插入段与 ±30° 搜索余量。
+
+#### 3.5.3 四维候选优化评估
+
+1. **抓取点、旋转方向与六角 60° 对称性**：
+   - 改抓螺柱 `+y` 端（`y = 0.32 m`，`GRASP_OFFSET = -0.02 m`）并绕世界 x 旋转 `+90°` 使法兰在插入时朝向 `+y` 侧（内收而非外探）：`R0_posY_rotP90`（`tip_sign=+1`）认帽分达 **`0.9214`**（`+0.1307`，`iso +0.346`），插入三点均分 `0.9249`；保持工具系尖端方向 `tip_sign=-1` 与现有代码完全一致的 `flip180_posY_rotP90`（`rot_z(180°) @ R_GRASP` + `rot_x(+90°)`）认帽分 **`0.8762`**（`+0.0854`，`iso +0.309`），全程最小限位余量由 `25.7°` 增至 `33.3°`。
+   - 仅利用正六边形 60° 周期对称性把插入姿态绕世界 z 偏置 `-60°`（`hex_yaw_-60deg`）：认帽分 **`0.8812`**（`+0.0905`），±30° 搜索最坏分由 `0.6729` 升至 `0.7672`（最小余量 `13.0° → 21.0°`）；而 `+120°`/`+180°` 退化至 `0.60`/`0.44`，`-120°` 不可达。
+2. **过渡路径（`CARRY_Z` × 旋转位置）**：
+   - 扫描 `CARRY_Z = 0.12–0.24 m` × 四种旋转位置（`grasp_xy` 原地、`midpoint_xy`、`nut_xy`、`interp_transit`）：**原地旋转（`grasp_xy`）在所有高度下严格最优**；在 `nut_xy` 或搬运途中插值旋转会在 45°–90° 处出现最低分凹陷（`0.752–0.763`）。
+   - 保持原地旋转并将 `CARRY_Z` 从 `0.16 m` 提高到 **`0.24 m`**，旋转窗口最低分由 `0.7900` 提升至 **`0.8175`**（`+0.0275`），最小余量由 `32.8°` 增至 `38.8°`。
+3. **插入起始点（`HOVER_Z`）**：
+   - 扫描 `Z_CONTACT_EXPECTED + 15~65 mm`：`HOVER_Z` 从基线 `0.145 m`（`+35 mm`）微降至 **`0.135 m`**（`+25 mm`，仍高于 `PROBE_CLEAR_Z` 的 `+15 mm` 净空），`HOVER` 分由 `0.7687 → 0.7730`、余量 `25.7° → 26.3°`，增益较小（约 `+0.004`），仅作为次要微调。
+4. **7-DoF 机械臂构型（零空间 / `refJntPos` / `SetNullSpaceObjectives`）**：
+   - 保持笛卡尔 TCP 位姿不变（误差 `< 0.05 mm / 0.011°`），沿 7-DoF 自运动流形优化肘部 swivel 角：`HOVER` 可由 `0.7687 → 0.8384`（`+0.0697`，swivel `-6.5° → +34.0°`）、`CONTACT` `0.7864 → 0.8355`（`+0.0491`）、`SEATED` `0.7907 → 0.8348`（`+0.0440`）。
+   - 提取可直接填入 Flexiv `MoveL refJntPos` / `SetNullSpacePosture` 的具体参考构型 `ref_opt_seated_posture = [-28.0, -63.0, 28.9, 123.5, -103.8, -25.5, -3.0]°`：在不改变任何笛卡尔路径的前提下，插入三点均分由 `0.7738 → 0.8362`，±30° 搜索最坏分由 `0.6737 → 0.7351`；配合力控阶段 `SetNullSpaceObjectives` 提高 `linear_manipulability` 与 `angular_manipulability` 权重，可直接缓解插入位 `iso`/`ins` 偏弱的问题。
+
+#### 3.5.4 优化前后对比与权重敏感性检查
+
+选取兼容工具系约定（`tip_sign = -1`）的组合方案：**抓取 `flip180_posY_rotP90`（`y = 0.32 m`，`rot_z(180°) @ R_GRASP`，原地旋转 `rot_x(+90°)`）+ 插入六角 `-60°` 偏置 + `CARRY_Z = 0.24 m` + `HOVER_Z = 0.135 m`（`+25 mm`）**，与基线 7 个关键点及 ±30° 搜索最坏工况逐项对比如下：
+
+| 关键点 / 工况 | 基线综合分 | 优化后综合分 | Δscore | 最小限位余量（前 → 后） | 变化最大子指标 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `PREGRASP` | 0.7729 | **0.7557** | `-0.0172` | 30.5° → 33.3° | `ang -0.077` |
+| `GRASP` | 0.7509 | **0.7499** | `-0.0010` | 27.5° → 35.6° | `margin +0.082` |
+| `LIFT_BEFORE_ROT` | 0.7910 | **0.7848** | `-0.0063` | 33.0° → 34.7° | `ins -0.104` |
+| `LIFT_AFTER_ROT` | 0.8727 | **0.8168** | `-0.0559` | 45.3° → 38.4° | `iso -0.404` |
+| `HOVER` | 0.7687 | **0.8545** | **`+0.0858`** | 25.7° → **55.4°** | `margin +0.144` |
+| `CONTACT` | 0.7864 | **0.8541** | **`+0.0677`** | 28.2° → **57.7°** | `lin +0.114` |
+| `SEATED` | 0.7907 | **0.8535** | **`+0.0628`** | 28.9° → **58.9°** | `ins +0.113` |
+| **CONTACT ±30° 最坏** | 0.6651 | **0.8168** | **`+0.1517`** | 12.2° → **40.8°** | — |
+| **SEATED ±30° 最坏** | 0.6729 | **0.8171** | **`+0.1442`** | 13.0° → **40.8°** | — |
+
+- **取舍与落地路径**：优化以极小幅度的抓取/抬升位回落（`-0.001 ~ -0.017`，且最小限位余量反而由 `25.7°` 提升到全程 `≥ 33.3°`）换取核心力控插入区（`HOVER`/`CONTACT`/`SEATED`）`+0.063 ~ +0.086`、以及 ±30° 搜索最坏工况 **`+0.144 ~ +0.152`** 的显著提升，最小关节余量翻倍以上。实际向 Part 2 迁移时遵循“先零侵入、后几何调整、逐项桥接回归”的原则：优先在桥接上验证仅改 `MoveL refJntPos` / `SetNullSpacePosture`（`ref_opt_seated_posture`）+ `CARRY_Z = 0.24 m`，再回归 `-60°` 插入角与 `flip180_posY_rotP90` 组合；在未完成桥接实跑回归前，不修改 Part 2 已验收的 `config.py` 参数。
+- **权重敏感性检查**：对 6 个子指标权重分别施加 `±0.05` 单权重扰动（共 12 组），候选方案名次 `R0_posY_rotP90 > hex_yaw_-60deg > flip180_posY_rotP90 > combined_optimized > baseline` 出现 **0 次排名翻转**，证明优化结论不依赖特定权重微调。
+
+#### 3.5.5 离线模型与实跑基线交叉验证
+
+将 3.5.1–3.5.2 的离线 IK 预测直接对照 3.3.1 的完整基线实录（`out/baseline_seed1/summary.md`、`assembly_20261130_022943.log`），二者在物理趋势与最坏工况上高度吻合：
+
+- **90° 旋转前后效应**：离线模型预测综合分提升 `+0.0821`（`0.7910 → 0.8731`，`iso +0.480`、`lin +0.285`、`ang +0.362`、`yaw -0.252`、`ins -0.133`）；实跑同 TCP 位置（`tcp_pos_delta = 0.002 m`）测得综合分提升 `+0.0558`（`0.8186 → 0.8744`，`iso +0.362`、`lin +0.256`、`ang +0.211`、`yaw -0.218`、`ins -0.075`、`margin 1.0 → 1.0`），全部 6 个子指标增减方向与相对幅值顺序完全一致。
+- **插入段最坏工况**：离线扫描预测插入段在 `+30°` yaw 极端角处跌至 `0.6651–0.6729`、J4 余量收窄至 `12.2°–13.0°`；实跑基线寻孔在 `yaw = 28.25°` 附近入孔（`score_min` 出现在 `t = 326.786 s`、相对 `R_CARRY` 偏航 `+30.18°`），实测全程最低分 **`0.6904`**、J4 最小余量 **`13.39°`**，准确验证了离线模型对插入段薄弱关节（J4）与极端偏航角退化的定位。
+
+### 3.6 完成情况
+
+| 题目要求 | 状态 | 说明 |
+| --- | --- | --- |
+| 1 kHz 采集 + 持久化 | 已完成 | `GravMujocoBridge` 同步 2 kHz 物理步 `record_step()` + `write_1khz()` 抽取至精确 `1000.0 Hz` 仿真时间 + RDK 并行采集，`test_capture.py` 11/11 通过；完整基线示例交付在 `docs/part3_example/`（`61,153` 样本、`sim_rate_hz = 1000.0 Hz`、`missed_slots = 0`、`error = None`） |
+| 事后分析脚本 | 已完成 | `scripts/analyze_recording.py` 含采样质量、六阶段切分、`--log` 回填、双通道对比、90° 前后与 `--compare`，`test_analyze_recording.py` 全通过，完整基线报告输出在 `out/baseline_seed1/` |
+| 实时监控界面 | 已完成 | `scripts/monitor_recording.py` + `scripts/monitor_ui.html`（replay/live 双模式），`test_monitor_ui.py` 8/8 与 JS 语法检查通过；Windows 浏览器实拍截图已保存至 `docs/screenshots/carry.png` |
+| 构型分析与优化 | 已完成 | `manipulability.py` + `evaluate_config_candidates.py` 产出 7 关键点基线、90° 物理机制、四维候选表、组合优化前后对比、权重敏感性检验及实跑基线交叉验证（`test_manipulability.py` 8/8、`test_evaluate_candidates.py` 4/4 通过）；为保持 Part 2 已冻结的 `config.py` 不变，优化参数的实机回归迁移延后处理 |

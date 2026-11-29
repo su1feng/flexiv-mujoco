@@ -34,8 +34,14 @@ def run(session: Session, until: str, attempts: int) -> dict:
     def stage(name, func, *args):
         log.info("===== stage %s =====", name)
         started = time.time()
-        results[name] = func(session, *args)
+        session.mark_stage("stage:%s:start" % name)
+        try:
+            results[name] = func(session, *args)
+        except Exception:
+            session.mark_stage("stage:%s:error" % name)
+            raise
         results[name]["wall_s"] = round(time.time() - started, 1)
+        session.mark_stage("stage:%s:done" % name)
         log.info("stage %s done: %s", name, results[name])
 
     for name in ("prepare", "grasp", "carry"):

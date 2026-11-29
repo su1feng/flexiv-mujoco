@@ -14,10 +14,30 @@ starter_kit/models/generated/
 
 logs/
 *.log
+!docs/part3_example/*.log
 
 # 原始 mp4（约 104 MiB）超出 GitHub 单文件限制，不入库；录屏以 zip 无损压缩后放在
 # docs/recording/（上面的 !docs/recording/*.zip 反选），zip 内含 ASCII 文件名的 mp4 和 README。
 *.mp4
 
-# Part 4 草稿（drafts/part4_code_quality.md）待 Part 3 完成后再并回 REPORT.md，不随 Part 2 提交。
+# drafts/ 为本地设计草稿，内容已并入 REPORT.md，不入库。
 drafts/
+
+# out/ 中的 summary.md / summary.json / candidates.* 随报告保留；
+# 50 Hz 逐点降采样序列 series.csv 体积较大且可由 scripts/analyze_recording.py 重算，不入库；
+# 手工运行 analyze_recording.py 默认生成的 out/rec_*/ 也不入库。
+out/**/series.csv
+out/rec_*/
+
+# 防止录制临时分片或未归档的 .npz 误入库（仅保留 docs/part3_example/ 下的交付示例）
+*.npz.part
+*.npz
+!docs/part3_example/*.npz
+
+# IDE 与工具缓存
+.vscode/
+.idea/
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

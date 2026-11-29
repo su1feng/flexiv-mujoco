@@ -168,6 +168,9 @@ class FakeSession:
     def set_gripper(self, width: float) -> None:
         self.calls.append(("set_gripper", width))
 
+    def mark_stage(self, label: str) -> None:
+        pass
+
 
 def release(unloaded_fz: float, fz_loaded=LOADED_FZ, **kwargs) -> tuple:
     """Run stages.release() on a fresh fake. Returns (result or StageError, session, log lines).

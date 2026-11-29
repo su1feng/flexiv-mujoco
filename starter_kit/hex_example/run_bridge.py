@@ -38,7 +38,15 @@ def main() -> None:
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--gripper-vel", type=float, default=GN01_DEFAULT_VEL)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--command-wait-ms",
+        type=int,
+        default=100,
+        help="Per-step timeout waiting for Studio commands [ms] (must be > 0).",
+    )
     args = parser.parse_args()
+    if args.command_wait_ms < 1:
+        parser.error("--command-wait-ms must be > 0")
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -59,6 +67,7 @@ def main() -> None:
         local_control=False,
         gripper_vel=args.gripper_vel,
         model=model,
+        command_wait_ms=args.command_wait_ms,
     )
 
     ipc_path = default_ipc_socket_path(args.robot_sn, root=ROOT)

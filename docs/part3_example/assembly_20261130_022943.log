@@ -1,0 +1,42 @@
+2026-11-30 02:29:45,033 INFO K_x_nom = [10000.0, 10000.0, 10000.0, 1500.0, 1500.0, 1500.0]
+2026-11-30 02:29:45,033 INFO ===== stage prepare =====
+2026-11-30 02:29:47,521 INFO gripper width -> 0.1000 m
+2026-11-30 02:30:04,657 INFO stage prepare done: {'pregrasp_z': 0.12, 'wall_s': 19.6}
+2026-11-30 02:30:04,657 INFO ===== stage grasp =====
+2026-11-30 02:30:25,321 INFO grasp pose error [mm] = [-0.06, -0.18, -0.23]
+2026-11-30 02:30:27,456 INFO gripper width -> 0.0205 m
+2026-11-30 02:30:27,470 INFO bolt attached (weld active)
+2026-11-30 02:30:27,983 INFO stage grasp done: {'grasp_error_mm': [-0.058, -0.176, -0.228], 'wall_s': 23.3}
+2026-11-30 02:30:27,983 INFO ===== stage carry =====
+2026-11-30 02:31:29,370 INFO loaded fz at hover = 0.0222 N, std 0.0020 N, waited 3.0 s
+2026-11-30 02:31:29,374 INFO stage carry done: {'hover_z': 0.14500000000000002, 'fz_loaded': 0.0222, 'fz_loaded_std': 0.002, 'wall_s': 61.4}
+2026-11-30 02:31:29,375 INFO ===== stage locate =====
+2026-11-30 02:31:37,907 INFO wrench baseline = [-0.172, -0.004, 0.042, 0.453, -0.006, 0.052]
+2026-11-30 02:31:38,168 INFO contact wrench limit [N, Nm] = [3.2, 5.7, 13.1, 2.1, 1.2, 2.0]
+2026-11-30 02:31:58,654 INFO probe axis=0 side=+1 contact=0.4709
+2026-11-30 02:32:07,976 INFO wrench baseline = [-0.125, -0.008, 0.087, 0.467, -0.006, 0.038]
+2026-11-30 02:32:08,268 INFO contact wrench limit [N, Nm] = [3.2, 5.7, 13.1, 2.1, 1.2, 2.0]
+2026-11-30 02:32:31,146 INFO probe axis=0 side=-1 contact=0.4299
+2026-11-30 02:32:41,488 INFO wrench baseline = [-0.151, -0.016, 0.055, 0.457, -0.006, 0.045]
+2026-11-30 02:32:41,780 INFO contact wrench limit [N, Nm] = [3.2, 5.7, 13.1, 2.1, 1.2, 2.0]
+2026-11-30 02:33:00,416 INFO probe axis=1 side=+1 contact=-0.2795
+2026-11-30 02:33:10,254 INFO wrench baseline = [-0.155, 0.007, 0.06, 0.458, -0.006, 0.047]
+2026-11-30 02:33:10,517 INFO contact wrench limit [N, Nm] = [3.2, 5.7, 13.1, 2.1, 1.2, 2.0]
+2026-11-30 02:33:28,452 INFO probe axis=1 side=-1 contact=-0.3213
+2026-11-30 02:33:28,452 INFO nut center = [ 0.45039 -0.3004 ] (offset from nominal [mm] = [ 0.39 -0.4 ])
+2026-11-30 02:33:28,460 INFO stage locate done: {'center': [0.4503908306360245, -0.3003968596458435], 'offset_mm': [0.391, -0.397], 'half_widths_mm': [20.48, 20.896], 'wall_s': 119.1}
+2026-11-30 02:33:28,461 INFO ===== stage insert =====
+2026-11-30 02:33:33,560 INFO wrench baseline = [-0.161, 0.009, 0.033, 0.45, -0.006, 0.047]
+2026-11-30 02:33:33,845 INFO contact wrench limit [N, Nm] = [3.2, 5.7, 13.1, 2.1, 1.2, 2.0]
+2026-11-30 02:33:52,159 INFO nut top contact z=0.1098 fz=1.28
+2026-11-30 02:35:03,251 INFO hole found: yaw=28.25 deg z=0.1088
+2026-11-30 02:35:10,433 INFO seated: depth=10.44 mm z=0.0993 fz=8.51 N
+2026-11-30 02:35:10,440 INFO stage insert done: {'depth_mm': 10.44, 'z': 0.09933, 'fz': 8.51, 'wiggled': False, 'recovery_level': 0, 'recovery_actions': [], 'z_contact': 0.10977, 'yaw_deg': 28.248, 'direct': False, 'wall_s': 102.0}
+2026-11-30 02:35:10,440 INFO ===== stage release =====
+2026-11-30 02:35:09,983 INFO bolt detached
+2026-11-30 02:35:12,632 INFO gripper width -> 0.1000 m
+2026-11-30 02:35:25,268 INFO release weight check: fz_loaded=0.0222 N (std 0.0020), fz_unloaded=1.6955 N (std 0.0035), delta=-1.6733 N, wait=3.0 s, tcp_vel_std=0.0001 m/s
+2026-11-30 02:35:25,270 INFO stage release done: {'exit_path': 'straight_up', 'fz_loaded': 0.0222, 'fz_unloaded': 1.6955, 'delta_n': -1.6733, 'weight_ok': True, 'fz_unloaded_std': 0.0035, 'wall_s': 14.8}
+2026-11-30 02:35:25,271 INFO RESULT: {"prepare": {"pregrasp_z": 0.12, "wall_s": 19.6}, "grasp": {"grasp_error_mm": [-0.058, -0.176, -0.228], "wall_s": 23.3}, "carry": {"hover_z": 0.14500000000000002, "fz_loaded": 0.0222, "fz_loaded_std": 0.002, "wall_s": 61.4}, "locate": {"center": [0.4503908306360245, -0.3003968596458435], "offset_mm": [0.391, -0.397], "half_widths_mm": [20.48, 20.896], "wall_s": 119.1}, "insert": {"depth_mm": 10.44, "z": 0.09933, "fz": 8.51, "wiggled": false, "recovery_level": 0, "recovery_actions": [], "z_contact": 0.10977, "yaw_deg": 28.248, "direct": false, "wall_s": 102.0}, "release": {"exit_path": "straight_up", "fz_loaded": 0.0222, "fz_unloaded": 1.6955, "delta_n": -1.6733, "weight_ok": true, "fz_unloaded_std": 0.0035, "wall_s": 14.8}}
+2026-11-30 02:35:25,308 INFO wrench envelope written to /home/su1feng/flexiv-mujoco/starter_kit/logs/envelope_20261130_023525.json (5 phases)
+2026-11-30 02:35:25,308 INFO log written to /home/su1feng/flexiv-mujoco/starter_kit/logs/assembly_20261130_022943.log

@@ -26,6 +26,9 @@ log = logging.getLogger("assembly")
 READY = flexivrdk.OperationalStatus.READY
 VELOCITY_SCALE_MODES = (flexivrdk.Mode.NRT_PLAN_EXECUTION, flexivrdk.Mode.NRT_PRIMITIVE_EXECUTION)
 POLL_DT_S = 0.2  # recover_fault() polling step while waiting for the brakes or the e-stop (s)
+# Studio may still be booting when the RDK connects, so retry connect() before giving up.
+CONNECT_ATTEMPTS = 15
+CONNECT_RETRY_GAP_S = 4.0
 # Wall-clock ceiling for one recover_fault(): the worst case of each of its blocking waits.
 RECOVERY_BUDGET_S = (
     C.CLEAR_FAULT_TIMEOUT_CRITICAL_S + C.CLEAR_FAULT_TIMEOUT_MINOR_S + C.ESTOP_WAIT_S + C.ENABLE_WAIT_S
@@ -71,11 +74,36 @@ class Session:
         self._velocity_scale_applied = False
 
     def connect(self) -> None:
-        self.robot = flexivrdk.Robot(self.sn)
+        last_exc: Exception | None = None
+        for attempt in range(1, CONNECT_ATTEMPTS + 1):
+            try:
+                self.robot = flexivrdk.Robot(self.sn)
+                break
+            except RuntimeError as exc:
+                last_exc = exc
+                log.warning(
+                    "RDK connect attempt %d/%d failed: %s",
+                    attempt,
+                    CONNECT_ATTEMPTS,
+                    str(exc)[:160],
+                )
+                if attempt < CONNECT_ATTEMPTS:
+                    time.sleep(CONNECT_RETRY_GAP_S)
+        else:
+            raise RuntimeError("RDK connect failed") from last_exc
         self.sim = SimBridgeClient(self.sn)
         self.recover_fault(connecting=True)
         self.ensure_tool()
         log.info("K_x_nom = %s", [round(float(v), 1) for v in self.robot.info().K_x_nom])
+
+    def mark_stage(self, label: str) -> None:
+        """Tag the Part 3 recording."""
+        if self.sim is None:
+            return
+        try:
+            self.sim.mark_event(label)
+        except Exception as exc:
+            log.debug("stage marker %s not recorded: %s", label, exc)
 
     def recover_fault(self, *, connecting: bool = False) -> None:
         """Bring the robot back to READY by routing on operational_status(), see faults.classify().

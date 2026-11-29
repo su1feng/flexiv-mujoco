@@ -35,6 +35,7 @@ import math
 import threading
 from pathlib import Path
 
+import mujoco
 import numpy as np
 
 from rizon_mujoco_bridge import (
@@ -46,6 +47,7 @@ from rizon_mujoco_bridge import (
     RizonMujocoBridge,
     width_to_gripper_ctrl,
 )
+from bridge_recorder import BOLT_BODY, RECORDING, BridgeRecorder, tool_body_ids
 
 # Flexiv-GN01Cfg.xml defaults
 GN01_DEFAULT_VEL = 0.06
@@ -78,6 +80,7 @@ class GravMujocoBridge(RizonMujocoBridge):
         gripper_vel: float = GN01_DEFAULT_VEL,
         initial_width: float = GRIPPER_OPEN_WIDTH,
         model: "mujoco.MjModel | None" = None,
+        command_wait_ms: int = 100,
     ) -> None:
         super().__init__(
             robot_sn=robot_sn,
@@ -87,6 +90,7 @@ class GravMujocoBridge(RizonMujocoBridge):
             local_control=local_control,
             with_gripper=True,
             model=model,
+            command_wait_ms=command_wait_ms,
         )
         self.logger.info(
             "Grav GN01: Studio DOUT[0]=open / DOUT[1]=close; "
@@ -106,6 +110,11 @@ class GravMujocoBridge(RizonMujocoBridge):
         self._attached: set[str] = set()
         self._grasp_lock = threading.Lock()
         self._grasp_ops: list[tuple[str, str]] = []
+        self.tool_body_ids = tool_body_ids(self.model)
+        self.bolt_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, BOLT_BODY)
+        # Synchronous physics-step capture avoids cross-thread MjData races and
+        # flexivsimplugin WaitForRobotCommands GIL stalls.
+        self.recorder = BridgeRecorder(physics_hz, max_seconds=300.0, logger=self.logger)
 
     def attach_to_gripper(self, body_name: str = "hex_bolt") -> None:
         """Weld ``body_name`` to the gripper (thread-safe; applied on next physics step).
@@ -166,6 +175,37 @@ class GravMujocoBridge(RizonMujocoBridge):
     def step_once(self) -> None:
         self._flush_grasp_ops()
         super().step_once()
+        if self.recorder.state == RECORDING:
+            self.recorder.record_step(self)
+
+    def mark_event(self, label: str) -> dict:
+        """Attach a stage marker to the current recording (no-op when not recording)."""
+        if self.recorder.state != RECORDING:
+            return {"marked": False}
+        self.recorder.mark(label, cycle=int(self.servo_cycle), t_sim=float(self.data.time))
+        return {"marked": True}
+
+    def bridge_info(self) -> dict:
+        return {
+            "physics_hz": int(self.physics_hz),
+            "physics_period_s": float(self.physics_period),
+            "command_wait_ms": int(self.command_wait_ms),
+        }
+
+    def start_recording(self, out_path: str, meta: dict | None = None) -> dict:
+        info = self.recorder.start(out_path, meta)
+        info["bridge"] = self.bridge_info()
+        return info
+
+    def stop_recording(self) -> dict:
+        info = self.recorder.stop()
+        info["bridge"] = self.bridge_info()
+        return info
+
+    def record_status(self) -> dict:
+        info = self.recorder.status()
+        info["bridge"] = self.bridge_info()
+        return info
 
     def _flush_grasp_ops(self) -> None:
         with self._grasp_lock:
