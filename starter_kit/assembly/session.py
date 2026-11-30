@@ -14,7 +14,7 @@ import flexivrdk
 
 from . import config as C
 from .faults import ENABLE_STATUSES, FAULT_STATUSES, FaultClass, classify, describe_event, velocity_percent
-from .geometry import euler_deg, mat_to_quat, quat_to_mat
+from .geometry import euler_deg, quat_to_mat
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -480,7 +480,7 @@ class Session:
         """Send the controller-level limit, with one retry for the mode-switch race.
 
         use_mode() already waits MODE_SETTLE_S after a switch, but Studio has been seen to
-        answer "switched" about 1.5 ms before the mode really changed (report 2.8). A refusal
+        answer "switched" about 1.5 ms before the mode really changed. A refusal
         right after the switch gets one more try; a second refusal ends the stage.
         """
         limit = [float(v) for v in C.MAX_CONTACT_WRENCH]

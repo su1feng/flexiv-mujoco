@@ -1,17 +1,11 @@
-#!/usr/bin/env python3
 """Configuration scoring for the Part 3 assembly task.
 
-The metrics are built from the robot Jacobian, following the usual manipulability /
-dexterity practice (Yoshikawa 1985; Salisbury & Craig 1982; Klein & Blaho 1987;
-Angeles et al. 1992; TRAC-IK's Manip1/2/3 modes). They are deliberately *task-shaped*:
-linear/angular capability is evaluated at the bolt tip once the bolt is held, and two extra
-directional terms describe the two things this insertion actually needs — motion along the
-hole axis (z) and rotation about it (yaw).
+The metrics are built from the robot Jacobian (Yoshikawa-style manipulability). They are
+task-shaped: linear/angular capability is evaluated at the bolt tip once the bolt is held,
+plus two directional terms for what the insertion needs: motion along the hole axis (z)
+and rotation about it (yaw).
 
-This is an engineering composite, not a vendor-standard score. Its sub-metrics have a
-one-to-one semantic mapping to Flexiv's ``configOptObj`` /
-``SetNullSpaceObjectives`` triplet: easier translation, easier rotation, closer to a
-reference posture (hard-constrained here as joint-limit margin).
+This is an engineering composite, not a vendor-standard score.
 """
 
 from __future__ import annotations
@@ -106,7 +100,7 @@ def default_model(ensure: bool = True) -> tuple[mujoco.MjModel, Path]:
         hex_example = ROOT / "hex_example"
         if str(hex_example) not in sys.path:
             sys.path.insert(0, str(hex_example))
-        from build_scene import build_scene  # noqa: PLC0415
+        from build_scene import build_scene
 
         _, path = build_scene()
     if not path.is_file():
@@ -176,7 +170,6 @@ class Evaluator:
         self._jacr = np.zeros((3, model.nv))
         self._quat = np.zeros(4)
 
-    # -- kinematics -----------------------------------------------------------------------
     def _set_q(self, q7: np.ndarray) -> None:
         q = np.asarray(q7, dtype=np.float64).reshape(-1)
         if q.size != 7:
@@ -212,7 +205,6 @@ class Evaluator:
             raise ValueError("point must be a 3-vector or 'tcp'/'tip'")
         return p
 
-    # -- scoring --------------------------------------------------------------------------
     def raw(self, q7: np.ndarray, point: str | np.ndarray = "tip") -> RawMetrics:
         """Compute un-normalized quantities; no reference file is needed."""
         self._set_q(q7)
@@ -226,10 +218,8 @@ class Evaluator:
             key = point.strip().lower()
             if key in ("tcp", "grasp", "tool"):
                 eval_pos = tcp
-                point_name = "tcp"
             elif key in ("tip", "bolt_tip", "held_bolt_tip"):
                 eval_pos = tcp - float(C.TIP_FROM_TCP) * mat[:, 0]
-                point_name = "tip"
             else:
                 raise ValueError(f"unknown evaluation point {point!r}")
         else:
@@ -237,7 +227,6 @@ class Evaluator:
             if arr.size != 3:
                 raise ValueError("point must be a 3-vector or 'tcp'/'tip'")
             eval_pos = arr
-            point_name = "custom"
 
         mujoco.mj_jacSite(self.model, self.data, self._jacp, self._jacr, site)
         Jp = self._jacp[:, self.dofadr].copy()

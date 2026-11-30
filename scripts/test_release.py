@@ -281,8 +281,7 @@ def main() -> None:
     if not (stages.STILL_LOADED_DELTA_N < 0.8 < low < C.RELEASE_STEP_MAX_N):
         problems.append("gap: the 0.8 N probe must fall between the still-loaded and the accepted windows")
 
-    # fz_loaded and fz_unloaded as run_assembly.py logged them on 2026-11-28: the wrench read
-    # after letting go overshoots the bolt weight, which the former symmetric window rejected.
+    # fz_loaded / fz_unloaded from real runs: the wrench read after letting go overshoots the bolt weight.
     for seed, loaded, unloaded in (("1", 0.0761, 1.6544), ("2", 0.0723, 2.6920), ("3", 0.0847, 2.6230)):
         result, _, _ = release(unloaded, fz_loaded=loaded)
         print("field-seed-%s   : %s" % (seed, result))

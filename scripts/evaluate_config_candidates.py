@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Offline configuration analysis and optimization evaluator for Part 3 (§6.2).
+"""Offline configuration analysis and optimization evaluator for Part 3.
 
-Run from ``starter_kit/`` (consistent with other Part 3 scripts)::
+Run from ``starter_kit/``::
 
-    cd starter_kit && ../.venv/bin/python ../scripts/evaluate_config_candidates.py
-    cd starter_kit && ../.venv/bin/python ../scripts/evaluate_config_candidates.py --dimension grasp
-    cd starter_kit && ../.venv/bin/python ../scripts/evaluate_config_candidates.py --dimension carry --out-dir ../out/config_candidates
+    cd starter_kit && python3 ../scripts/evaluate_config_candidates.py
+    cd starter_kit && python3 ../scripts/evaluate_config_candidates.py --dimension grasp
 
-Mapping to ``drafts/part3_design.md`` §3 & §6.2:
 - Baseline 7-keypoint profile (PREGRASP, GRASP, LIFT_BEFORE_ROT, LIFT_AFTER_ROT,
   HOVER, CONTACT, SEATED) solved sequentially from Flexiv's default ``refJntPos``.
 - Pure 90° rotation before-vs-after comparison at fixed TCP ``[0.40, 0.28, CARRY_Z]``,
@@ -21,7 +19,7 @@ Mapping to ``drafts/part3_design.md`` §3 & §6.2:
   posture) at fixed TCP poses plus concrete ``refJntPos`` candidates for Flexiv
   ``MoveL`` / ``SetNullSpacePosture``.
 - Combined optimized candidate vs. baseline across all 7 keypoints + ±30° yaw search,
-  verified with a ±0.05 sub-metric weight sensitivity check (§3.3).
+  verified with a ±0.05 sub-metric weight sensitivity check.
 """
 
 from __future__ import annotations
@@ -56,7 +54,6 @@ from assembly.manipulability import (  # noqa: E402
 # Flexiv Rizon4 default MoveL refJntPos (deg -> rad).
 REF_JNT_POS = np.radians([0.0, -40.0, 0.0, 90.0, 0.0, 40.0, 0.0])
 
-# Default IK failure acceptance thresholds (matching taskD spec: 2 mm / 2 deg).
 DEFAULT_FAIL_POS_M = 2e-3
 DEFAULT_FAIL_ORI_RAD = math.radians(2.0)
 
@@ -602,10 +599,6 @@ def explore_nullspace_global(
     return winner
 
 
-# ---------------------------------------------------------------------------
-# Task geometry builders (exact 4 grasp combinations + keypoints)
-# ---------------------------------------------------------------------------
-
 def make_grasp_variants() -> list[dict[str, Any]]:
     """Return all 4 physical grasp-orientation × grasp-end × ±90° rotation configs."""
     R_grasp_0 = C.R_GRASP.copy()
@@ -834,10 +827,6 @@ def evaluate_yaw_search_sweep(
         "samples": ordered,
     }
 
-
-# ---------------------------------------------------------------------------
-# Required analysis & optimization dimensions
-# ---------------------------------------------------------------------------
 
 def evaluate_baseline_profile(ev: Evaluator) -> dict[str, Any]:
     """Baseline 7-keypoint profile + ±30° yaw search at CONTACT and SEATED."""
@@ -1223,10 +1212,6 @@ def evaluate_nullspace_dimension(ev: Evaluator, baseline: dict[str, Any]) -> dic
     }
 
 
-# ---------------------------------------------------------------------------
-# Ranking, combined optimized candidate, and ±0.05 weight sensitivity check
-# ---------------------------------------------------------------------------
-
 def biggest_sub_change(
     cand_subs: dict[str, float], base_subs: dict[str, float]
 ) -> tuple[str, float]:
@@ -1604,7 +1589,7 @@ def weight_sensitivity_check(
     delta: float = 0.05,
     base_weights: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Perturb each weight by ±0.05 (part3_design.md §3.3) and check ranking stability."""
+    """Perturb each weight by ±0.05 and check ranking stability."""
     w0 = dict(DEFAULT_WEIGHTS if base_weights is None else base_weights)
 
     def _rank(w: dict[str, float]) -> tuple[list[str], dict[str, float]]:
@@ -1656,10 +1641,6 @@ def weight_sensitivity_check(
     }
 
 
-# ---------------------------------------------------------------------------
-# Formatting: stdout tables and Markdown report
-# ---------------------------------------------------------------------------
-
 def _fmt_subs(subs: dict[str, float]) -> str:
     return "/".join(f"{subs[k]:.2f}" for k in SUBMETRIC_NAMES)
 
@@ -1673,7 +1654,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         "(MuJoCo `scene_torque_gn01.xml`, RDK `grav_tcp` 4 mm offset, calibrated `score_refs.json`).\n"
     )
 
-    # 1. Baseline 7 keypoints
     base = payload["baseline"]
     lines.append("## 1. Baseline 7-Keypoint Profile\n")
     lines.append(
@@ -1711,7 +1691,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         f"J7 range={ys_s['j7_range_deg']}°.\n"
     )
 
-    # 2. Pure 90-degree rotation
     rot90 = payload["rotation_90_analysis"]
     lines.append("## 2. Pure 90° Rotation Before vs. After (Fixed TCP)\n")
     lines.append(f"Fixed TCP = `{rot90['fixed_tcp_pos']}` m, rotating `rot_x(-θ) @ R_GRASP` from 0° to 90°:\n")
@@ -1729,7 +1708,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         f"sub-metric deltas: `{rot90['sub_deltas']}`.\n"
     )
 
-    # 3. Dimension 1: Grasp
     if "grasp" in payload["dimensions"]:
         gr = payload["dimensions"]["grasp"]
         lines.append("## 3. Dimension 1: Grasp Pose × Grasp End × ±90° Rotation & 60° Hex Symmetry\n")
@@ -1756,7 +1734,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             )
         lines.append("")
 
-    # 4. Dimension 2: Carry
     if "carry" in payload["dimensions"]:
         cr = payload["dimensions"]["carry"]["candidates"]
         lines.append("## 4. Dimension 2: Carry Height (`CARRY_Z`) × Rotation Location\n")
@@ -1773,7 +1750,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             )
         lines.append("")
 
-    # 5. Dimension 3: Hover
     if "hover" in payload["dimensions"]:
         hr = payload["dimensions"]["hover"]["candidates"]
         lines.append("## 5. Dimension 3: Insertion Start Height (`HOVER_Z`)\n")
@@ -1788,7 +1764,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             )
         lines.append("")
 
-    # 6. Dimension 4: Nullspace
     if "nullspace" in payload["dimensions"]:
         nr = payload["dimensions"]["nullspace"]
         lines.append("## 6. Dimension 4: 7-DoF Redundancy / Null-Space Optimization\n")
@@ -1814,7 +1789,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             )
         lines.append("")
 
-    # 7. Top 5 vs Baseline
     lines.append("## 7. Top 5 Candidates vs. Baseline\n")
     lines.append("| Rank | Candidate | Dim | Basis | Score | Δscore | Biggest Sub-Metric Δ | Margin (J#) |")
     lines.append("| ---: | --- | --- | --- | ---: | ---: | --- | ---: |")
@@ -1827,7 +1801,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
         )
     lines.append("")
 
-    # 8. Combined Optimized vs Baseline
     if "combined_optimized" in payload:
         comb = payload["combined_optimized"]
         cfg = comb["config"]
@@ -1860,7 +1833,6 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
             f"min margin `{yw['seated_baseline_min_margin_deg']:.1f}°` → `{yw['seated_optimized_min_margin_deg']:.1f}°`.\n"
         )
 
-    # 9. Sensitivity check
     if "weight_sensitivity" in payload:
         ws = payload["weight_sensitivity"]
         lines.append("## 9. Weight Sensitivity Check (±0.05 per Sub-Metric, §3.3)\n")

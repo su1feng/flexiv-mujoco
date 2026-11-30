@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Quality checks for a fixed-rate recording."""
 
 from __future__ import annotations

@@ -1,11 +1,9 @@
 """Slow-polling RDK capture: the controller-side estimates, at whatever rate Studio sends them.
 
-Measured 2026-11-29 (``logs/rdk_state_rate_*.txt``): ``robot.states()`` updates at ~330 Hz
-regardless of how fast it is polled, two clients get ~240 Hz each, a fresh RobotControlApp
-refuses the version handshake for up to a minute, and the timestamp jumps backwards by ~1 s
-about once per 10 s of busy polling. Hence: 0.5 ms sleeps (18% of a core, same capture rate
-as busy polling), connection retry, strict de-duplication by timestamp, and backward
-timestamps are dropped and counted instead of written out of order.
+``robot.states()`` updates at ~330 Hz however fast it is polled, a fresh RobotControlApp
+refuses the version handshake for up to a minute, and timestamps occasionally jump backwards.
+Hence the short sleeps, connection retry, de-duplication by timestamp, and dropping and
+counting backward timestamps.
 
 Read-only: no Enable, no SwitchMode, nothing but ``states()`` plus ``mode()`` /
 ``operational_status()`` at a low rate for the status track.
@@ -63,7 +61,6 @@ class RdkCapture:
         self.status_period = 1.0 / status_hz
         self.jump_threshold_s = jump_threshold_s
         self.robot = None
-        self.connected_at: float | None = None
         self.rows: list[list[float]] = []  # t_robot, t_wall, then STATE_VECTOR_FIELDS
         self.status: list[tuple[float, str, str]] = []  # t_wall, mode, operational status
         self.polls = 0
@@ -82,7 +79,6 @@ class RdkCapture:
         else:
             self.jump_events_dropped += 1
 
-    # -- connection ------------------------------------------------------------------------
     def connect(self, attempts: int = 15, gap_s: float = 4.0) -> dict:
         """Robot(sn) with retries: a fresh RobotControlApp fails the version sync for ~1 min."""
         if attempts < 1:
@@ -94,7 +90,6 @@ class RdkCapture:
         for attempt in range(1, attempts + 1):
             try:
                 self.robot = self.robot_factory()
-                self.connected_at = time.time()
                 return self.robot_status()
             except RuntimeError as exc:
                 last_exc = exc
@@ -111,7 +106,6 @@ class RdkCapture:
             "status": r.operational_status().name,
         }
 
-    # -- polling ---------------------------------------------------------------------------
     def poll_once(self) -> bool:
         """One ``states()`` call. True if a new (not duplicate, not backwards) sample was kept."""
         if self.robot is None:
@@ -157,14 +151,9 @@ class RdkCapture:
                 break
             time.sleep(self.poll_interval_s)
 
-    @property
-    def last_wall(self) -> float | None:
-        return self.rows[-1][1] if self.rows else None
-
     def current_mode(self) -> str | None:
         return self.status[-1][1] if self.status else None
 
-    # -- output ----------------------------------------------------------------------------
     def arrays(self) -> dict[str, np.ndarray]:
         rows = np.array(self.rows, dtype=np.float64).reshape(len(self.rows), self._row_width)
         out = {"t_robot": rows[:, 0], "t_wall": rows[:, 1]}
@@ -208,7 +197,7 @@ class RdkCapture:
         t_wall = np.array([r[1] for r in self.rows])
         t_robot = np.array([r[0] for r in self.rows])
         dt_wall = np.diff(t_wall)
-        pct = lambda a, q: float(np.percentile(a, q)) if len(a) else None  # noqa: E731
+        pct = lambda a, q: float(np.percentile(a, q)) if len(a) else None
         span = float(t_wall[-1] - t_wall[0]) if len(t_wall) > 1 else 0.0
         return {
             "n": len(self.rows),

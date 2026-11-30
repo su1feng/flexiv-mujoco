@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline check of entry validation, safe abort/shutdown, and baseline guards (P1, P2, P4).
+"""Offline check of entry validation, safe abort/shutdown, and baseline guards.
 
 Runs entirely offline without Elements Studio or the MuJoCo bridge:
 
@@ -11,7 +11,7 @@ Runs entirely offline without Elements Studio or the MuJoCo bridge:
 
 Usage::
 
-  cd starter_kit && ../.venv/bin/python ../scripts/test_entry_and_guards.py
+  cd starter_kit && python3 ../scripts/test_entry_and_guards.py
 """
 
 from __future__ import annotations

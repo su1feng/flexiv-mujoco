@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Physics-synchronous recorder for the external MuJoCo co-simulation.
 
 ``robot.states()`` is not a 1 kHz channel: its stream updates at roughly 330 Hz. This recorder
@@ -52,6 +51,9 @@ EVENT_FIELDS = (
 )
 
 IDLE, RECORDING, STOPPED, SAVING = "idle", "recording", "stopped", "saving"
+
+LIVE_STRIDE = 2  # live file keeps every 2nd physics row: 2 kHz -> 1 kHz
+LIVE_ALIGN_ROWS = 20  # live window start is a multiple of this many live rows (the monitor's chart stride)
 
 
 def tool_body_ids(model: mujoco.MjModel, root: str = GRIPPER_ROOT_BODY) -> frozenset[int]:
@@ -146,13 +148,28 @@ def capture_bridge_snapshot(bridge) -> dict:
 
 
 class BridgeRecorder:
-    """Bounded-buffer recorder fed by ``record_step()`` once per physics step; saves in the background."""
+    """Bounded-buffer recorder fed by ``record_step()`` once per physics step; saves in the background.
 
-    def __init__(self, physics_hz: int, max_seconds: float = 1200.0, logger=None) -> None:
+    While recording, a background thread rewrites ``<out>.live.npz`` every ``live_period_s``
+    with the last ``live_window_s`` seconds at ``physics_hz / LIVE_STRIDE`` (same fields as the
+    final file, all events), so a monitor can follow the run. It is removed once the final
+    file is saved. ``live_period_s = 0`` turns it off.
+    """
+
+    def __init__(
+        self,
+        physics_hz: int,
+        max_seconds: float = 1200.0,
+        logger=None,
+        live_period_s: float = 1.0,
+        live_window_s: float = 70.0,
+    ) -> None:
         self.physics_hz = int(physics_hz)
         self.sample_hz = float(self.physics_hz)
         self.capacity = int(self.sample_hz * max_seconds)
         self.logger = logger
+        self.live_period_s = float(live_period_s)
+        self.live_window_s = float(live_window_s)
         self.state = IDLE
         self.out_path: Path | None = None
         self.saved_path: Path | None = None
@@ -164,6 +181,8 @@ class BridgeRecorder:
         self._buffers: dict[str, np.ndarray] = {}
         self._stop_requested = False
         self._save_thread: threading.Thread | None = None
+        self._live_thread: threading.Thread | None = None
+        self._live_stop = threading.Event()
         self._meta: dict = {}
         self._events: list[tuple[float, float, int, str]] = []
         self._state_lock = threading.Lock()
@@ -196,6 +215,12 @@ class BridgeRecorder:
             self._meta = dict(meta or {})
             self.state = RECORDING
             status = self._status_locked()
+        if self.live_period_s > 0.0:
+            self._live_stop = threading.Event()
+            self._live_thread = threading.Thread(
+                target=self._live_loop, args=(self._live_stop,), name="recorder-live", daemon=True
+            )
+            self._live_thread.start()
         self._log("info", f"recording -> {out_path} ({self.sample_hz:.0f} Hz physics-sync)")
         return status
 
@@ -204,6 +229,7 @@ class BridgeRecorder:
             if self.state != RECORDING:
                 return self._status_locked()
             self._stop_requested = True
+        self._live_stop.set()
         with self._write_lock:
             with self._state_lock:
                 if self.state not in (RECORDING, STOPPED):
@@ -298,6 +324,9 @@ class BridgeRecorder:
 
     def _save(self) -> None:
         temporary: Path | None = None
+        if self._live_thread is not None:
+            self._live_thread.join(timeout=10.0)
+            self._live_thread = None
         with self._state_lock:
             self.state = SAVING
             out_path = self.out_path
@@ -341,6 +370,7 @@ class BridgeRecorder:
             temporary.replace(out_path)
             with self._state_lock:
                 self.saved_path = out_path
+            self._live_path(out_path).unlink(missing_ok=True)
             self._log("info", f"recording saved: {out_path} ({n} samples)")
         except Exception as exc:
             if temporary is not None:
@@ -358,6 +388,58 @@ class BridgeRecorder:
                 with self._event_lock:
                     self._events = []
                 self.state = IDLE
+
+    @staticmethod
+    def _live_path(out_path: Path) -> Path:
+        return out_path.with_name(out_path.stem + ".live.npz")
+
+    def _live_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(self.live_period_s):
+            if self.state != RECORDING:
+                return
+            try:
+                self._write_live()
+            except Exception as exc:
+                self._log("warn", f"live snapshot failed: {type(exc).__name__}: {exc}")
+
+    def _write_live(self) -> None:
+        """Write the tail of the buffer to the live file.
+
+        Rows below ``self.n`` are complete and never rewritten, so they are copied without
+        taking ``_write_lock``; the physics thread is not blocked. The window start is aligned
+        so the same wall time lands on the same row stride from one snapshot to the next.
+        """
+        buffers = self._buffers
+        n = self.n
+        out_path = self.out_path
+        if not buffers or out_path is None or n < LIVE_STRIDE:
+            return
+        first = max(0, n - int(self.live_window_s * self.sample_hz))
+        first -= first % (LIVE_STRIDE * LIVE_ALIGN_ROWS)
+        arrays = {name: values[first:n:LIVE_STRIDE].copy() for name, values in buffers.items()}
+        with self._event_lock:
+            events = list(self._events)
+        event_array = np.array(events, dtype=[(name, dtype) for name, dtype in EVENT_FIELDS])
+        for name, _ in EVENT_FIELDS:
+            arrays[name] = event_array[name]
+        meta = {
+            **{k: v for k, v in self._meta.items() if not str(k).startswith("_")},
+            "source": "bridge_physics_sync_live",
+            "live": True,
+            "sample_hz": self.sample_hz / LIVE_STRIDE,
+            "physics_hz": self.physics_hz,
+            "n": int(len(arrays["t_wall"])),
+            "n_total": n,
+            "t_wall_start": float(buffers["t_wall"][0]),
+            "n_events": len(events),
+            "written": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        arrays["meta"] = np.array(json.dumps(meta, ensure_ascii=False))
+        live_path = self._live_path(out_path)
+        temporary = live_path.with_name(live_path.name + ".part")
+        with open(temporary, "wb") as file_handle:
+            np.savez(file_handle, **arrays)
+        temporary.replace(live_path)
 
     def _log(self, level: str, message: str) -> None:
         if self.logger is not None:

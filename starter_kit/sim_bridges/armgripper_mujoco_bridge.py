@@ -144,8 +144,6 @@ class GravMujocoBridge(RizonMujocoBridge):
         The body is validated here, on the caller's thread, so that a bad name fails
         the IPC request instead of the physics loop.
         """
-        import mujoco
-
         self._free_joint_adr(body_name)
         with self._grasp_lock:
             self._grasp_ops.append(("reset", body_name))

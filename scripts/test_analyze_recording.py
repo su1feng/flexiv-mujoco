@@ -27,7 +27,6 @@ for p in (ROOT, ROOT / "starter_kit"):
         sys.path.insert(0, str(p))
 
 from assembly import config as C  # noqa: E402
-from assembly.manipulability import Evaluator  # noqa: E402
 
 
 def rot_quat_wxyz(R: np.ndarray) -> np.ndarray:
@@ -62,8 +61,7 @@ def slerp_quat(a: np.ndarray, b: np.ndarray, u: float) -> np.ndarray:
 
 def make_recording(path: Path, *, tilt_scale: float = 1.0) -> dict:
     """Synthetic staged run: idle -> grasp -> carry (with 90° swing) -> insert -> release."""
-    ev = Evaluator(ensure_model=False)
-    from assembly.geometry import rot_x  # noqa: PLC0415
+    from assembly.geometry import rot_x
 
     # key configurations via a crude analytic arm pose is overkill: instead take the
     # recorded home pose and superpose smooth joint drift; what matters for analysis
@@ -191,17 +189,15 @@ def make_recording(path: Path, *, tilt_scale: float = 1.0) -> dict:
 
 def test_analyze(path: Path) -> dict:
     sys.path.insert(0, str(ROOT / "scripts"))
-    import analyze_recording as ar  # noqa: PLC0415
+    import analyze_recording as ar
 
     summary = ar.analyze_recording(path)
 
-    # 1. sampling
     sm = summary["sampling"]
     assert sm["n"] == 12_000, sm
     assert abs(sm["wall_rate_hz"] - 1000.0) < 5.0, sm
     assert sm["wall_gaps_over_2ms"] == 0, sm
 
-    # 2. stage segmentation
     names = [s["stage"] for s in summary["stages"]]
     assert names == ["prepare", "grasp", "carry", "insert", "release"], names
     dur = {s["stage"]: s["duration_s"] for s in summary["stages"]}
@@ -222,7 +218,6 @@ def test_analyze(path: Path) -> dict:
     m7 = [r["min_margin_deg"] for r in summary["joints"]]
     assert min(m7) < 175.0 * 0.9, m7  # drifted away from the symmetric home margin
 
-    # 6. configuration series
     cfg = summary["configuration"]
     assert "error" not in cfg, cfg
     assert 0.0 <= cfg["score_min"] <= cfg["score_median"] <= 1.0, cfg
@@ -238,7 +233,6 @@ def test_analyze(path: Path) -> dict:
     for tag in ("before", "after"):
         assert 0.0 <= r90[tag]["score"] <= 1.0, r90[tag]
 
-    # 8. outputs
     out = Path(tempfile.mkdtemp(prefix="analyze_"))
     ar.write_outputs(summary, out, path)
     assert (out / "summary.json").is_file() and (out / "summary.md").is_file()
@@ -246,7 +240,6 @@ def test_analyze(path: Path) -> dict:
     md = (out / "summary.md").read_text(encoding="utf-8")
     assert "90°" in md and "构型评分" in md, md[:200]
 
-    # 9. --compare round trip
     b = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     cmp_md = ar.compare_recordings(b, b)
     assert "优化前后对比" in cmp_md and "构型评分" in cmp_md
@@ -256,7 +249,7 @@ def test_analyze(path: Path) -> dict:
 def test_bridge_event_schema_and_log_fallback() -> None:
     """Real BridgeRecorder uses event_sample_index (not event_cycle) and supports --log fallback."""
     sys.path.insert(0, str(ROOT / "scripts"))
-    import analyze_recording as ar  # noqa: PLC0415
+    import analyze_recording as ar
 
     with tempfile.TemporaryDirectory(prefix="rec_schema_") as td:
         p_rec = Path(td) / "rec_bridge_1khz.npz"
@@ -285,7 +278,7 @@ def test_bridge_event_schema_and_log_fallback() -> None:
         arrs2 = {k: v for k, v in arrs.items() if not k.startswith("event_")}
         arrs2["t_wall"] = arrs["t_wall"] + t0
         np.savez_compressed(p_noev, **arrs2)
-        from datetime import datetime  # noqa: PLC0415
+        from datetime import datetime
 
         def _fmt(ts: float) -> str:
             dt = datetime.fromtimestamp(ts)
@@ -306,7 +299,7 @@ def test_bridge_event_schema_and_log_fallback() -> None:
 def test_zero_dt_and_malformed_stage_events() -> None:
     """Duplicate zero-dt timestamps and malformed 'stage:bad' labels must not crash analysis."""
     sys.path.insert(0, str(ROOT / "scripts"))
-    import analyze_recording as ar  # noqa: PLC0415
+    import analyze_recording as ar
 
     with tempfile.TemporaryDirectory(prefix="rec_edge_") as td:
         p_rec = Path(td) / "rec_edge_1khz.npz"

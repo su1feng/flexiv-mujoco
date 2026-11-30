@@ -39,9 +39,7 @@ if str(SK) not in sys.path:
     sys.path.insert(0, str(SK))
 
 from recorder.downsample import recording_stats  # noqa: E402
-from assembly import config as C  # noqa: E402
 
-FORCE_KEYS = ("fx", "fy", "fz", "mx", "my", "mz")
 SERIES_STRIDE_TARGET_HZ = 50.0  # series.csv / score-eval decimation
 SCORE_STRIDE_MAX = 20  # never evaluate scores at more than this stride
 
@@ -60,7 +58,6 @@ def _jsonable(obj: Any) -> Any:
     return str(obj)
 
 
-# ---------------------------------------------------------------- recording ---
 def load_recording(path: str | Path) -> dict[str, Any]:
     path = Path(path).expanduser().resolve()
     with np.load(path, allow_pickle=False) as data:
@@ -181,7 +178,6 @@ def _quat_x_axis(quat: np.ndarray) -> np.ndarray:
     )
 
 
-# ------------------------------------------------------------------ metrics ---
 def sampling_metrics(rec: dict[str, Any]) -> dict[str, Any]:
     return recording_stats(rec["path"])
 
@@ -197,7 +193,6 @@ def stage_metrics(
         m = (t >= s["t0"]) & (t < s["t1"])
         if not m.any():
             continue
-        i0, i1 = int(np.argmax(m)), int(len(m) - np.argmax(m[::-1]))
         dt = t[m]
         seg: dict[str, Any] = {
             "stage": s["name"],
@@ -234,12 +229,12 @@ def joint_metrics(
         jr = np.asarray(jnt_range, dtype=np.float64)
     elif evaluator is _UNSET:
         try:
-            from assembly.manipulability import Evaluator  # noqa: PLC0415
+            from assembly.manipulability import Evaluator
 
             ref = Evaluator(ensure_model=False)
             jr = np.asarray(ref.jnt_range, dtype=np.float64)
             del ref
-        except Exception as exc:  # noqa: BLE001 - fall back to unbounded reporting
+        except Exception as exc:  # fall back to unbounded reporting
             logger.warning("joint_metrics: joint limits unavailable (%s); skipping joint margins", exc)
             return []
     elif evaluator is None or getattr(evaluator, "jnt_range", None) is None:
@@ -282,10 +277,10 @@ def configuration_metrics(
     """
     if evaluator is _UNSET:
         try:
-            from assembly.manipulability import Evaluator  # noqa: PLC0415
+            from assembly.manipulability import Evaluator
 
             ev = Evaluator(ensure_model=False)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {"error": f"manipulability unavailable: {exc}"}
     elif evaluator is None:
         return {"error": "manipulability unavailable"}
@@ -377,10 +372,10 @@ def rotation90_metrics(
         return None
     if evaluator is _UNSET:
         try:
-            from assembly.manipulability import Evaluator  # noqa: PLC0415
+            from assembly.manipulability import Evaluator
 
             ev = Evaluator(ensure_model=False)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
     elif evaluator is None:
         return None
@@ -497,7 +492,6 @@ def rdk_comparison_metrics(rec: dict[str, Any], rdk_path: str | Path | None = No
     }
 
 
-# -------------------------------------------------------------------- output ---
 def analyze_recording(
     path: str | Path,
     *,
@@ -511,10 +505,10 @@ def analyze_recording(
     hold = _hold_mask(rec, segments)
     ev: Any | None = None
     try:
-        from assembly.manipulability import Evaluator  # noqa: PLC0415
+        from assembly.manipulability import Evaluator
 
         ev = Evaluator(ensure_model=False)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("analyze_recording: manipulability evaluator unavailable (%s)", exc)
         ev = None
     summary = {
@@ -666,7 +660,6 @@ def format_report(s: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-# ------------------------------------------------------------------- compare ---
 def compare_recordings(baseline: dict[str, Any], optimized: dict[str, Any]) -> str:
     def stage_map(s: dict[str, Any]) -> dict[str, dict[str, Any]]:
         return {r["stage"]: r for r in s.get("stages", [])}
@@ -724,7 +717,6 @@ def compare_recordings(baseline: dict[str, Any], optimized: dict[str, Any]) -> s
     return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------------- main ---
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("recording", nargs="?", help="rec_<stamp>_1khz.npz / _sim.npz")

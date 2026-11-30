@@ -392,6 +392,7 @@ x 方向误差在 ±0.1 mm 内；y 方向四个 seed 都是 +0.18 到 +0.24 mm�
 | --- | --- | --- |
 | `rec_<stamp>_sim.npz` | `q dq tau_cmd qfrc_constraint tcp_pos tcp_quat wrench_truth bolt_pos bolt_quat gripper_width ncon_tool f_contact_max` + 命令新鲜度 + 阶段事件（`event_sample_index`） | 仿真时间 2 kHz（`dt_sim = 0.500 ms`） |
 | `rec_<stamp>_1khz.npz` | 由 `write_1khz()` 按 `stride = 2` 抽取后的 1 kHz 归一化真值日志（字段与 `_sim.npz` 一致） | 仿真时间 1 kHz（`dt_sim = 1.000 ms`） |
+| `rec_<stamp>_sim.live.npz` | 录制中每秒由后台线程原子重写的尾部窗口（最近 70 s，抽取到 1 kHz，字段与 `_sim.npz` 一致，含全部事件与 `n_total`/`t_wall_start`），供 `--live` 监控读取；最终文件落盘后删除 | 1 kHz |
 | `rec_<stamp>_rdk.npz` | `q dq tau tau_ext tcp_pose tcp_vel ext_wrench_in_world mode` | 约 150–330 Hz |
 | `rec_<stamp>_stats.json` | 采样率（仿真/墙钟）/抖动/间隙/漏采/溢出与双通道墙钟重叠统计 | — |
 
@@ -399,7 +400,7 @@ x 方向误差在 ±0.1 mm 内；y 方向四个 seed 都是 +0.18 到 +0.24 mm�
 
 存储用 npz（float32 + 压缩）而非 MCAP/rosbag2：本项目无 ROS 依赖（可用依赖仅 numpy/mujoco/rich），npz 免新增依赖且离线分析直接；MCAP 的核心诉求（时间戳对齐、多通道、元数据）由双通道文件 + `stats.json` + `meta` 字段覆盖。这是一处与业界默认不同的**环境适配选择**，不是方法学差异。
 
-离线单测 `scripts/test_capture.py`（11 cases）覆盖接触力符号与坐标系、工具 body 树、同步 2 kHz → 1 kHz 抽取与仿真时间统计、并发快照线程安全、Bridge IPC 抗错与大包传输、阶段标记落盘/元数据清洗/溢出以及 RDK 去重/回跳计数/连接重试；`scripts/record_task.py` 支持 `--until-idle`、`--duration`、`--no-rdk`、`--no-sim`、`--require-1khz`（校验 `sim_rate_hz >= 990 Hz`）与 `--require-wall-1khz`。标准三终端录制流程：
+离线单测 `scripts/test_capture.py`（12 cases）覆盖接触力符号与坐标系、工具 body 树、同步 2 kHz → 1 kHz 抽取与仿真时间统计、并发快照线程安全、Bridge IPC 抗错与大包传输、运行中 live 快照与阶段标记落盘/元数据清洗/溢出以及 RDK 去重/回跳计数/连接重试；`scripts/record_task.py` 支持 `--until-idle`、`--duration`、`--no-rdk`、`--no-sim`、`--require-1khz`（校验 `sim_rate_hz >= 990 Hz`）与 `--require-wall-1khz`。标准三终端录制流程：
 
 ```bash
 # 终端 A（桥接，默认 --physics-hz 2000 --command-wait-ms 100）
@@ -460,10 +461,10 @@ python3 scripts/analyze_recording.py --compare out/baseline/summary.json out/opt
 
 `scripts/monitor_recording.py` + `scripts/monitor_ui.html`（原生 JS + canvas，无第三方依赖、无构建步骤）：
 
-- `--replay <npz> [--speed X]` 按倍速回放录制文件（离线验证与截图）；`--live` 轮询日志目录最新 `rec_*_1khz.npz` / `rec_*_sim.npz`（只读文件，不开第二个 RDK 客户端，避免再砍 25% 捕获率）。
+- `--replay <npz> [--speed X]` 按倍速回放录制文件（离线验证与截图）；`--live` 轮询日志目录最新的 `rec_*_1khz.npz` / `rec_*_sim.npz` / `rec_*.live.npz`（只读文件，不开第二个 RDK 客户端，避免再砍 25% 捕获率）；录制过程中桥接录制器每秒原子重写 `.live.npz` 尾部窗口（物理线程不加锁拷贝，约 40 ms、18 MB），监控侧按墙钟缓存评分，增量刷新单次 `/data` 约 50 ms，因此运行中即可看到实时数据。
 - 六大面板对应题目要求：顶栏（阶段、综合评分着色、样本数、相对时钟 `t_rel`、在线/离线状态）、末端空间位姿（TCP x/y/z 最近 60 s 折线与大字读数）、末端受力（`fz` 与 `|fxy|` 最近 60 s 折线，接触 `ncon_tool > 0` 时高亮并加辉光）、构型评分（综合分 60 s 折线 + 0.3 阈值虚线 + 六个子指标水平进度条：平移能力/转动能力/插入轴向/绕孔偏航/各向均衡/限位余量）、7 关节限位归一化竖条（超出 `[0.05, 0.95]` 变红）、阶段时间线（最近 10 条事件）。
 - 后端对关节限位与降采样评分序列做缓存并将折线严格截取到最近 60 s 窗口，实测真实 5 s 录制回放预热后单次 `/data` 仅耗时约 `11.4 ms`。
-- 纯函数与 HTTP 层分离，`scripts/test_monitor_ui.py`（6 cases）离线覆盖数据加载、阶段判定、窗口统计（含空数组）、`/data` 载荷契约、60 s 滑窗与缓存复用，并用 `node --check` 验证前端 `<script>` 语法零错误；本地 `--replay` HTTP 端到端请求（`GET /` 与 `GET /data`）已通过。
+- 纯函数与 HTTP 层分离，`scripts/test_monitor_ui.py`（9 cases）离线覆盖数据加载、阶段判定、窗口统计（含空数组）、`/data` 载荷契约、60 s 滑窗与缓存复用，并用 `node --check` 验证前端 `<script>` 语法零错误；本地 `--replay` HTTP 端到端请求（`GET /` 与 `GET /data`）已通过。
 
 ![Part 3 实时监控界面（carry 阶段与 90° 旋转评分跃升）](docs/screenshots/carry.png)
 
@@ -550,9 +551,9 @@ python3 scripts/analyze_recording.py --compare out/baseline/summary.json out/opt
 
 | 题目要求 | 状态 | 说明 |
 | --- | --- | --- |
-| 1 kHz 采集 + 持久化 | 已完成 | `GravMujocoBridge` 同步 2 kHz 物理步 `record_step()` + `write_1khz()` 抽取至精确 `1000.0 Hz` 仿真时间 + RDK 并行采集，`test_capture.py` 11/11 通过；完整基线示例交付在 `docs/part3_example/`（`61,153` 样本、`sim_rate_hz = 1000.0 Hz`、`missed_slots = 0`、`error = None`） |
+| 1 kHz 采集 + 持久化 | 已完成 | `GravMujocoBridge` 同步 2 kHz 物理步 `record_step()` + `write_1khz()` 抽取至精确 `1000.0 Hz` 仿真时间 + RDK 并行采集，`test_capture.py` 12/12 通过；完整基线示例交付在 `docs/part3_example/`（`61,153` 样本、`sim_rate_hz = 1000.0 Hz`、`missed_slots = 0`、`error = None`） |
 | 事后分析脚本 | 已完成 | `scripts/analyze_recording.py` 含采样质量、六阶段切分、`--log` 回填、双通道对比、90° 前后与 `--compare`，`test_analyze_recording.py` 全通过，完整基线报告输出在 `out/baseline_seed1/` |
-| 实时监控界面 | 已完成 | `scripts/monitor_recording.py` + `scripts/monitor_ui.html`（replay/live 双模式），`test_monitor_ui.py` 8/8 与 JS 语法检查通过；Windows 浏览器实拍截图已保存至 `docs/screenshots/carry.png` |
+| 实时监控界面 | 已完成 | `scripts/monitor_recording.py` + `scripts/monitor_ui.html`（replay/live 双模式），`test_monitor_ui.py` 9/9 与 JS 语法检查通过；Windows 浏览器实拍截图已保存至 `docs/screenshots/carry.png` |
 | 构型分析与优化 | 已完成 | `manipulability.py` + `evaluate_config_candidates.py` 产出 7 关键点基线、90° 物理机制、四维候选表、组合优化前后对比、权重敏感性检验及实跑基线交叉验证（`test_manipulability.py` 8/8、`test_evaluate_candidates.py` 4/4 通过）；为保持 Part 2 已冻结的 `config.py` 不变，优化参数的实机回归迁移延后处理 |
 
 ## Part 4 代码质量
@@ -585,7 +586,9 @@ python3 scripts/analyze_recording.py --compare out/baseline/summary.json out/opt
 
 AI 在两轮中负责代码定位、缺陷判断、重构修复、离线单测编写与回归执行；人工负责确认质量标准、审定冻结边界与延后项，并完成最终实机回归与验收提交。
 
-### 4.3 问题清单（Part 2 + Part 3 全量，P1–P31）
+### 4.3 问题清单（Part 2 + Part 3 全量，P1–P32）
+
+表中“文件:行号”为审查时的位置，后续修复与注释精简会使行号偏移，请以文件和函数名为准。
 
 | 编号 | 文件:行号 | 问题描述 | 违反标准 | 严重程度 | 处理 |
 | --- | --- | --- | --- | --- | --- |
@@ -620,10 +623,11 @@ AI 在两轮中负责代码定位、缺陷判断、重构修复、离线单测�
 | P29 | `starter_kit/assembly/manipulability.py:247-248,271,277`、`score_refs.json:36-38` | `sa` 已对 `L * Ja` 做 SVD，返回值 `s_ang`/`smin_ang` 又乘了一次 `L`（原始量纲差 `16.67×`）；因 `score_refs.json` 同步校准，归一化 `subs["ang"]` 与综合分 `score` 数值完全抵消不变，但改 `L` 会失准 | Q6、Q10 | 高 | 留待基准重校：修复会改变 `score_refs.json` 中 `p95["s_ang"]` 原始值（综合分不变），待下一轮重校准同步更新 |
 | P30 | `starter_kit/sim_bridges/bridge_recorder.py:204-224,241`、`rizon_mujoco_bridge.py:370-381,478-486` | 原独立采样线程（`threaded=True`）的 `time.time()` 休眠漂移已随该线程采样路径移除而消除；剩余待查项为 `latest_command_index` 在连上 Studio 后恒为 `-1`、`_observe_command()` 把静止期相同力矩误判为过期、`_sleep_to_realtime()` 允许 1 s 无节流追步 | Q3、Q8、Q9 | 中 | 留待桥接回归：其余三项涉及 2 kHz 桥接指令跟踪与实时追步调度，须连桥接实测 |
 | P31 | `bridge_recorder.py:20-22`、`manipulability.py:39`、`evaluate_config_candidates.py:57` | `TCP_OFFSET_M`、`BOLT_BODY`、`REF_JNT_POS` 跨文件重复定义（与 Part 2 P6 同类） | Q6、Q9 | 低 | 留待后续：跨 `sim_bridges/` 与 `assembly/` 抽取公共常量需统一导入路径，避免影响独立脚本运行 |
+| P32 | 全仓库注释与 docstring | 带日期的实验数据、指向未入库文件（`drafts/`、`logs/`）与内部编号（`taskD`、`§3.3`、`P1`）的引用、装饰性分隔横幅；未被引用的 `_stats`、`_score_series`、`FORCE_KEYS`、`LIVE_POLL_S`、`NUMERIC_EPS`、`RdkCapture.last_wall`、`connected_at` 与若干未使用导入/局部变量 | Q6、Q8 | 低 | 已清理：注释与 docstring 精简部分去掉 docstring 后 AST 与改前一致，死代码经 pyflakes/vulture 与 grep 确认无引用后删除，离线测试全部通过；Starter Kit 原有接口（如 `set_tcp_target`）保留 |
 
 ### 4.4 验证
 
-核心模块导入检查通过。在 `starter_kit` 目录下以 `../.venv/bin/python` 逐项复跑全部 11 个离线测试脚本（`test_seat_logic.py`、`test_jam_recovery.py`、`test_release.py`、`test_force_limit.py`、`test_fault_classification.py`、`test_entry_and_guards.py`、`test_capture.py`（11 cases）、`test_manipulability.py`、`test_analyze_recording.py`、`test_monitor_ui.py`（8 cases）、`test_evaluate_candidates.py`，`test_wiggle.py` 需连接机器人不纳入离线集合），全部 PASS；并完成真实 372 s 桥接完整装配基线实跑验证（`rec_20261130_022931_baseline_seed1`，抽取后 `61,153` 样本、`sim_rate_hz = 1000.0 Hz`、`missed_slots = 0`、`error = None`）。`starter_kit/assembly/config.py` 中已验收的 Part 2 控制参数未做修改。
+核心模块导入检查通过。在 `starter_kit` 目录下以 `../.venv/bin/python` 逐项复跑全部 11 个离线测试脚本（`test_seat_logic.py`、`test_jam_recovery.py`、`test_release.py`、`test_force_limit.py`、`test_fault_classification.py`、`test_entry_and_guards.py`、`test_capture.py`（12 cases）、`test_manipulability.py`、`test_analyze_recording.py`、`test_monitor_ui.py`（9 cases）、`test_evaluate_candidates.py`，`test_wiggle.py` 需连接机器人不纳入离线集合），全部 PASS；并完成真实 372 s 桥接完整装配基线实跑验证（`rec_20261130_022931_baseline_seed1`，抽取后 `61,153` 样本、`sim_rate_hz = 1000.0 Hz`、`missed_slots = 0`、`error = None`）。`starter_kit/assembly/config.py` 中已验收的 Part 2 控制参数未做修改。
 
 ### 4.5 后续建议
 

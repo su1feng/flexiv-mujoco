@@ -11,7 +11,8 @@ increased.
 
 The verdicts go to ``logs/test_wiggle_<stamp>.json`` as well as to the terminal.
 
-NOTE: reset the bolt with scripts/reset_bolt.py before each run; no bridge restart is needed. After any previous assembly the bolt is left inserted in the nut, and grasping an empty gripper only drags that bolt out of the hole.
+Reset the bolt with scripts/reset_bolt.py before each run: a bolt left in the nut from the
+previous assembly would only be dragged out by an empty gripper.
 
 Sign convention: ``_yaw_search`` returns the angle at which the bolt first drops in,
 i.e. the lower edge of the acceptance window. A negative ``--yaw-offset`` moves the

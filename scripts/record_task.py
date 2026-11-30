@@ -17,7 +17,7 @@ Ctrl+C also stops cleanly. Outputs go to ``--out-dir`` (default ``starter_kit/lo
     rec_<stamp>_stats.json  both channels' rate/gap statistics and the wall-clock overlap
 
 The bridge writes its file in the background; the script waits for it before deriving the
-    1 kHz log. ``--require-wall-1khz`` is used to enforce the required 1 kHz wall-clock rate.
+1 kHz log. ``--require-wall-1khz`` fails the run if the wall-clock rate is below 990 Hz.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ def main() -> int:
         except Exception as exc:  # older bridges do not expose this yet
             report["bridge"] = {"error": str(exc)}
     if not args.no_rdk:
-        import flexivrdk  # noqa: PLC0415 - only when the RDK channel is used
+        import flexivrdk  # only when the RDK channel is used
 
         cap = RdkCapture(lambda: flexivrdk.Robot(args.robot_sn), poll_interval_s=args.poll_interval)
         print("[rdk ] connecting ...")
@@ -215,7 +215,7 @@ def main() -> int:
         and report["sim"].get("n")
         and sim_path.is_file()
     ):
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
 
         with np.load(sim_path, allow_pickle=False) as z:
             if len(z["t_wall"]) > 0:

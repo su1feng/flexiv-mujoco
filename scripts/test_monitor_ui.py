@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for the Part 3 monitor UI (scripts/monitor_recording.py & monitor_ui.html).
 
-    cd starter_kit && ../.venv/bin/python ../scripts/test_monitor_ui.py
+    cd starter_kit && python3 ../scripts/test_monitor_ui.py
 
 Builds a 500-sample synthetic 1 kHz recording (same fields as the bridge's
 rec_*_1khz.npz: t_wall, q(7), dq, tau_cmd, tcp_pos, tcp_quat, wrench_truth(6),
@@ -12,33 +12,6 @@ JSON-serialisable GET /data payload (including manipulability scores and
 sub-metrics from starter_kit/assembly/manipulability.py), and the embedded JS
 syntax in scripts/monitor_ui.html. The HTTP server thread is intentionally not
 tested here.
-
-Pure-function contract in scripts/monitor_recording.py:
-
-  load_recording(path) -> dict
-      One entry per npz field, plus "events" (list of dicts with "t_wall",
-      "t_sim", "sample_index", "label", sorted by time) and "meta" parsed
-      from its JSON string.
-  current_stage(rec, t_wall=None) -> str
-      Name of the stage opened by the last "stage:<name>:start" event at or
-      before t_wall (default: last sample) that has no matching ":done"/
-      ":error" yet; "" when no stage is open.
-  window_stats(arr) -> dict
-      {"min", "mean", "max", "latest"} — scalars for a (k,) array (None when
-      empty), one value per column for a (k, m) array; plain Python numbers
-      (no numpy types).
-  snapshot_payload(rec, window_s=5.0, *, t_end=None, evaluator=None,
-                   score_stride=10) -> dict
-      JSON-ready payload for GET /data over the last window_s seconds ending
-      at t_end (default: last sample). Keys: "t", "t_rel", "n", "n_window",
-      "stage", "score", "score_subs", "q_norm", "wrench", "tcp_pos", "q",
-      "dq", "tau_cmd", "gripper_width", "ncon_tool", "events", "score_series",
-      "wrench_series", "tcp_series". Per-channel values are window_stats dicts;
-      "score" and "score_subs" hold window stats when an evaluator is given,
-      else None; "ncon_tool" is the latest sample as int; "q_norm" maps each
-      joint name to its normalized [0, 1] position; series arrays cover the
-      trailing 60 s ending at t_end; "events" lists only events with
-      t_wall <= t_end.
 """
 
 from __future__ import annotations
@@ -74,7 +47,7 @@ class _Skip(Exception):
 def _monitor_or_skip():
     """Import the monitor module inside a function: it may not exist yet."""
     try:
-        import monitor_recording as mr  # noqa: PLC0415
+        import monitor_recording as mr
     except (ImportError, FileNotFoundError) as e:
         raise _Skip(f"scripts/monitor_recording.py not importable: {e}") from e
     return mr
@@ -82,7 +55,7 @@ def _monitor_or_skip():
 
 def _evaluator_or_skip():
     try:
-        from assembly.manipulability import Evaluator  # noqa: PLC0415
+        from assembly.manipulability import Evaluator
 
         return Evaluator()
     except (ImportError, FileNotFoundError, RuntimeError) as e:
@@ -385,7 +358,7 @@ def test_replay_provider_thread_safety(path: Path) -> None:
                 parsed = json.loads(encoded)
                 with lock:
                     results.append(parsed)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             with lock:
                 errors.append(exc)
 
@@ -402,6 +375,40 @@ def test_replay_provider_thread_safety(path: Path) -> None:
         assert p["n"] == N and p["score"] is not None
 
 
+def test_live_provider_follows_live_file(path: Path) -> None:
+    """A rolling .live.npz tail keeps the absolute start time and total count; a newer final file wins."""
+    mr = _monitor_or_skip()
+    with np.load(path, allow_pickle=False) as z:
+        full = {k: z[k] for k in z.files}
+    tail = 300
+    live = {k: (v[tail:] if v.ndim >= 1 and len(v) == N else v) for k, v in full.items()}
+    live["meta"] = np.array(json.dumps({"live": True, "n_total": N, "t_wall_start": BASE_T}))
+    with tempfile.TemporaryDirectory(prefix="monitor_live_") as td:
+        log_dir = Path(td)
+        np.savez(log_dir / "rec_x_sim.live.npz", **live)
+        provider = mr.LiveProvider(log_dir, None)
+        p = provider.payload()
+        assert p["n"] == N and p["n_window"] == N - tail, p["n"]
+        assert abs(p["t_rel"] - (N - 1) / FS) < 1e-6, p["t_rel"]
+        assert [round(e["t_wall"], 3) for e in p["events"]] == [GRASP_START / FS, GRASP_DONE / FS]
+        time.sleep(0.05)
+        final = log_dir / "rec_x_sim.npz"
+        np.savez(final, **full)
+        assert provider.payload()["n"] == N
+        assert provider.path == final, provider.path
+
+    ev = _evaluator_or_skip()
+    with tempfile.TemporaryDirectory(prefix="monitor_live_") as td:
+        np.savez(Path(td) / "rec_y_sim.live.npz", **live)
+        provider = mr.LiveProvider(Path(td), ev)
+        provider.payload()
+        assert provider._score_memo, "scores of the first load must be remembered"
+        memo_size = len(provider._score_memo)
+        np.savez(Path(td) / "rec_y_sim.live.npz", **live)
+        provider.payload()
+        assert len(provider._score_memo) == memo_size, "a reload of the same rows must not rescore"
+
+
 def main() -> int:
     t_start = time.perf_counter()
     ran, skipped = 0, 0
@@ -414,6 +421,7 @@ def main() -> int:
         test_html_script_syntax,
         test_nan_safe_window_stats,
         test_replay_provider_thread_safety,
+        test_live_provider_follows_live_file,
     )
     with tempfile.TemporaryDirectory(prefix="monitor_ui_") as td:
         path = Path(td) / "rec_synthetic_1khz.npz"

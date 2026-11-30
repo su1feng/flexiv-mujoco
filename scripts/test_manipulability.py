@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Offline tests for the Part 3 configuration scoring module.
 
-    cd starter_kit && ../.venv/bin/python ../scripts/test_manipulability.py
+    cd starter_kit && python3 ../scripts/test_manipulability.py
 """
 
 from __future__ import annotations
 
 import glob
-import json
 import sys
 import tempfile
 from pathlib import Path
@@ -20,10 +19,7 @@ for p in (SK, SK / "sim_bridges"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import mujoco  # noqa: E402
-
 from assembly.manipulability import (  # noqa: E402
-    DEFAULT_REFS_PATH,
     Evaluator,
     calibrate_refs,
     composite_score,
@@ -79,7 +75,6 @@ def test_tip_point_uses_tool_x() -> None:
 
 def test_jacobian_matches_finite_difference() -> None:
     ev = Evaluator()
-    rng = np.random.default_rng(7)
     q = ev.jnt_range[:, 0] + 0.35 * (ev.jnt_range[:, 1] - ev.jnt_range[:, 0])
     h = 1e-6
     m = ev.raw(q, "tip")

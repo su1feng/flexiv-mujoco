@@ -5,13 +5,12 @@
     python scripts/monitor_recording.py --replay starter_kit/logs/rec_X_1khz.npz [--speed 1.0]
 
 Two modes, one read-only data path:
-  * --live: polls the newest ``rec_*_1khz.npz`` / ``rec_*_sim.npz`` in the log
-    directory. The recorder replaces files atomically at stop, but an in-progress
-    run writes nothing until it ends, so live monitoring during a run reads the
-    *running* file the moment it appears; before that the page shows 0 samples.
-    It never opens a second RDK client (that would halve the capture rate).
+  * --live: polls the newest ``rec_*_1khz.npz`` / ``rec_*_sim.npz`` / ``rec_*.live.npz``
+    in the log directory. While a recording runs, the bridge recorder rewrites the
+    ``.live.npz`` tail every second, so the page follows the run. It never opens a
+    second RDK client.
   * --replay: serves a finished recording as if it were live, at ``--speed``
-    times real time — used for UI screenshots and offline verification.
+    times real time.
 
 The page itself is ``scripts/monitor_ui.html`` (native JS + canvas, no
 third-party dependencies). ``GET /data`` returns the JSON payload described in
@@ -45,12 +44,10 @@ WINDOW_S = 5.0  # window for min/mean/max statistics
 SERIES_S = 60.0  # history shown in the line charts
 HISTORY_STRIDE_TARGET_HZ = 50.0  # decimation for series arrays
 HISTORY_STRIDE = max(1, int(round(1000.0 / HISTORY_STRIDE_TARGET_HZ)))
-LIVE_POLL_S = 1.0
 
 JOINT_NAMES = tuple(f"joint{i}" for i in range(1, 8))
 WRENCH_KEYS = ("fx", "fy", "fz", "mx", "my", "mz")
 TCP_KEYS = ("x", "y", "z")
-NUMERIC_EPS = 1e-12
 
 _JNT_RANGE_LOCK = threading.Lock()
 _CACHED_JNT_RANGE: np.ndarray | None = None
@@ -66,15 +63,14 @@ def _jnt_range(evaluator: Any | None) -> np.ndarray | None:
         if not _CACHED_JNT_RANGE_TRIED:
             _CACHED_JNT_RANGE_TRIED = True
             try:
-                from assembly.manipulability import Evaluator  # noqa: PLC0415
+                from assembly.manipulability import Evaluator
 
                 _CACHED_JNT_RANGE = np.asarray(Evaluator(ensure_model=False).jnt_range, dtype=np.float64)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _CACHED_JNT_RANGE = None
         return _CACHED_JNT_RANGE
 
 
-# ------------------------------------------------------------------ loading ---
 def load_recording(path: str | Path) -> dict[str, Any]:
     """Load one bridge recording; tolerate both ``cycle`` and ``sample_index``."""
     path = Path(path).expanduser().resolve()
@@ -122,17 +118,12 @@ def current_stage(rec: dict[str, Any], t_wall: float | None = None) -> str:
     return stage
 
 
-# ---------------------------------------------------------------- statistics ---
 def _finite_float(x: Any) -> float | None:
     try:
         v = float(x)
     except (TypeError, ValueError):
         return None
     return v if math.isfinite(v) else None
-
-
-def _stats(arr: np.ndarray) -> dict[str, Any]:  # noqa: RETU010 - thin alias
-    return window_stats(arr)
 
 
 def window_stats(arr: np.ndarray) -> dict[str, Any]:
@@ -217,19 +208,6 @@ def _cached_hold_mask(rec: dict[str, Any]) -> np.ndarray:
     return mask
 
 
-def _score_series(rec: dict[str, Any], ev: Any | None, hold: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Decimated (t_rel, score) series; scores need an evaluator, else NaN."""
-    t = rec["t_wall"]
-    idx = np.arange(0, len(t), HISTORY_STRIDE)
-    if ev is None:
-        return (t[idx] - t[0]), np.full(len(idx), np.nan)
-    out = np.zeros(len(idx))
-    for k, i in enumerate(idx):
-        m = ev.evaluate(rec["q"][i], "tip" if hold[i] else "tcp")
-        out[k] = m.score
-    return (t[idx] - t[0]), out
-
-
 def _cached_score_window(
     rec: dict[str, Any],
     evaluator: Any | None,
@@ -255,9 +233,18 @@ def _cached_score_window(
     need = np.flatnonzero(sel & ~done)
     if need.size:
         q_arr = rec["q"]
+        t_arr = rec["t_wall"]
+        memo = rec.get("_score_memo")
         for k in need:
             i = int(idx_all[k])
-            sc_all[k] = evaluator.evaluate(q_arr[i], "tip" if hold[i] else "tcp").score
+            use_tip = bool(hold[i])
+            memo_key = (int(round(float(t_arr[i]) * 1000.0)), use_tip)
+            score = memo.get(memo_key) if memo is not None else None
+            if score is None:
+                score = evaluator.evaluate(q_arr[i], "tip" if use_tip else "tcp").score
+                if memo is not None:
+                    memo[memo_key] = score
+            sc_all[k] = score
         done[need] = True
     return sc_all[sel]
 
@@ -309,7 +296,8 @@ def snapshot_payload(
     t_end = float(t[-1]) if t_end is None else float(t_end)
     i_end = int(np.searchsorted(t, t_end, side="right"))  # samples <= t_end
     i_end = max(1, min(i_end, n))
-    t0 = float(t[0])
+    meta = rec.get("meta") or {}
+    t0 = float(meta.get("t_wall_start", t[0]))
     t_now = float(t[i_end - 1])
     t_rel_now = t_now - t0
     i_win = min(i_end - 1, max(0, int(np.searchsorted(t, t_now - window_s, side="left"))))
@@ -318,7 +306,7 @@ def snapshot_payload(
     payload: dict[str, Any] = {
         "t": t_now,  # absolute wall time of the "now" sample
         "t_rel": t_rel_now,  # elapsed seconds since recording start
-        "n": int(n),
+        "n": int(meta.get("n_total", n)),
         "n_window": int(i_end - i_win),
         "stage": current_stage(rec, t_end),
         "events": [
@@ -417,7 +405,6 @@ def snapshot_payload(
     return payload
 
 
-# -------------------------------------------------------------------- server ---
 def _json_bytes(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload, allow_nan=False).encode("utf-8")
 
@@ -425,7 +412,7 @@ def _json_bytes(payload: dict[str, Any]) -> bytes:
 class MonitorHandler(BaseHTTPRequestHandler):
     provider: Any = None  # set by run_server: object with .payload() -> dict
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         try:
             if self.path in ("/", "/index.html"):
                 body = UI_PATH.read_bytes()
@@ -447,7 +434,7 @@ class MonitorHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
         except BrokenPipeError:
             pass
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             try:
                 body = _json_bytes({"error": str(exc)})
                 self.send_response(500)
@@ -455,7 +442,7 @@ class MonitorHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     def log_message(self, fmt: str, *args: Any) -> None:  # keep stdout clean
@@ -473,13 +460,19 @@ class LiveProvider:
         self.mtime = 0.0
         self.lock = threading.Lock()
         self._eval_lock = threading.Lock()
+        self._score_memo: dict[tuple[int, bool], float] = {}
 
     def _latest(self) -> Path | None:
-        candidates = sorted(
-            list(self.log_dir.glob("rec_*_1khz.npz")) + list(self.log_dir.glob("rec_*_sim.npz")),
-            key=lambda p: p.stat().st_mtime,
-        )
-        return candidates[-1] if candidates else None
+        candidates = []
+        for pattern in ("rec_*_1khz.npz", "rec_*_sim.npz", "rec_*.live.npz"):
+            candidates += self.log_dir.glob(pattern)
+        mtimes = {}
+        for path in candidates:
+            try:
+                mtimes[path] = path.stat().st_mtime
+            except OSError:
+                continue
+        return max(mtimes, key=mtimes.get) if mtimes else None
 
     def refresh(self) -> None:
         try:
@@ -491,9 +484,10 @@ class LiveProvider:
                 if path == self.path and mtime == self.mtime:
                     return
             rec = load_recording(path)
+            rec["_score_memo"] = self._score_memo
             with self.lock:
                 self.path, self.rec, self.mtime = path, rec, mtime
-        except Exception:  # noqa: BLE001 - keep serving the last good snapshot
+        except Exception:  # keep serving the last good snapshot
             return
 
     def payload(self) -> dict[str, Any]:
@@ -503,6 +497,9 @@ class LiveProvider:
         if rec is None:
             return _empty_payload()
         with self._eval_lock:
+            if len(self._score_memo) > 20000:
+                for stale in sorted(self._score_memo)[:5000]:
+                    del self._score_memo[stale]
             return snapshot_payload(rec, WINDOW_S, evaluator=self.evaluator)
 
 
@@ -531,10 +528,10 @@ class ReplayProvider:
 
 def _evaluator() -> Any | None:
     try:
-        from assembly.manipulability import Evaluator  # noqa: PLC0415
+        from assembly.manipulability import Evaluator
 
         return Evaluator(ensure_model=False)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"[warn] manipulability evaluator unavailable: {exc}")
         return None
 

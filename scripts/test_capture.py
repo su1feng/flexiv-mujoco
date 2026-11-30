@@ -72,7 +72,7 @@ def test_tool_body_ids() -> None:
       <body name="other"/>
     </worldbody></mujoco>"""
     m = mujoco.MjModel.from_xml_string(xml)
-    name = lambda i: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, i)  # noqa: E731
+    name = lambda i: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, i)
     ids = tool_body_ids(m, "grav_base_link")
     assert sorted(name(i) for i in ids) == ["grav_base_link", "left_finger_tip"], ids
     assert tool_body_ids(m, "missing") == frozenset()
@@ -529,7 +529,7 @@ def test_concurrent_physics_and_ipc() -> None:
                 bridge.step()
                 rec.record_step(bridge)
                 time.sleep(0.0002)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             phys_err.append(exc)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -594,6 +594,50 @@ def test_physics_step_2khz_to_1khz() -> None:
             assert list(z["event_sample_index"]) == [20, 60], list(z["event_sample_index"])
 
 
+def test_live_snapshot() -> None:
+    bridge = FakeBridge()
+    rec = BridgeRecorder(physics_hz=2000, max_seconds=5.0, live_period_s=0.05, live_window_s=0.2)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "rec_live_sim.npz"
+        live = Path(tmp) / "rec_live_sim.live.npz"
+        rec.start(out, meta={"robot_sn": "test"})
+        for step_i in range(600):
+            bridge.step()
+            rec.record_step(bridge)
+            if step_i == 100:
+                rec.mark("stage:grasp:start", cycle=step_i, t_sim=float(bridge.data.time))
+            if step_i % 100 == 99:
+                time.sleep(0.08)
+        assert live.exists(), "live file was not written during recording"
+        with np.load(live, allow_pickle=False) as z:
+            meta = json.loads(str(z["meta"]))
+            assert meta["live"] is True and meta["sample_hz"] == 1000.0
+            assert meta["t_wall_start"] <= z["t_wall"][0]
+            assert 0 < meta["n_total"] <= 600 and meta["n"] == len(z["t_wall"])
+            assert len(z["t_wall"]) <= 0.2 * 1000 + 1
+            assert np.all(np.diff(z["sample_index"]) == 2)
+            assert z["sample_index"][0] % (2 * 20) == 0, z["sample_index"][0]
+            assert list(z["event_label"]) == ["stage:grasp:start"]
+            assert z["q"].shape == (len(z["t_wall"]), 7)
+        rec.stop()
+        rec._save_thread.join(timeout=30)
+        assert rec.state == IDLE and rec.saved_path == out and rec.error is None, rec.status()
+        assert out.exists() and not live.exists(), "live file must be removed after the final save"
+        with np.load(out) as z:
+            assert z["q"].shape == (600, 7)
+
+    off = BridgeRecorder(physics_hz=2000, max_seconds=1.0, live_period_s=0.0)
+    with tempfile.TemporaryDirectory() as tmp:
+        off.start(Path(tmp) / "rec_off_sim.npz")
+        for _ in range(50):
+            bridge.step()
+            off.record_step(bridge)
+        time.sleep(0.1)
+        assert not list(Path(tmp).glob("*.live.npz"))
+        off.stop()
+        off._save_thread.join(timeout=30)
+
+
 def main() -> int:
     tests = [
         test_contact_wrench_sign,
@@ -607,6 +651,7 @@ def main() -> int:
         test_downsample_sim_time_stats,
         test_concurrent_physics_and_ipc,
         test_physics_step_2khz_to_1khz,
+        test_live_snapshot,
     ]
     for t in tests:
         t0 = time.perf_counter()

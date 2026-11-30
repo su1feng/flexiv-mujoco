@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for the Part 3 configuration candidate evaluator.
 
-    cd starter_kit && ../.venv/bin/python ../scripts/test_evaluate_candidates.py
+    cd starter_kit && python3 ../scripts/test_evaluate_candidates.py
 """
 
 from __future__ import annotations

@@ -236,12 +236,7 @@ def insert(s: Session, center: np.ndarray) -> dict:
 
 
 def _stable_fz(s: Session) -> dict:
-    """Read the world-z wrench only after its 1.5 s window has become quiet.
-
-    A force-control -> primitive transition can leave a large moving wrench transient. Both
-    loaded and unloaded readings use the same settle/hold/std rule so the weight step is not
-    taken while the estimator is still oscillating.
-    """
+    """Read the world-z wrench only after its hold window has become quiet (std below the limit)."""
     samples = []
     for snap, elapsed in s.sim_loop(C.WEIGHT_MAX_WAIT_S):
         samples.append((elapsed, float(snap.wrench[2]), float(np.linalg.norm(snap.vel[:3]))))
@@ -271,13 +266,7 @@ def _weight_check(s: Session, fz_loaded: float | None, fz_loaded_std: float | No
     """Decide from the wrench step whether the bolt stayed in the nut.
 
     The bolt is not part of the tool model, so while it hangs on the gripper it changes the
-    world-z wrench by about BOLT_WEIGHT_N. Both readings are taken after the wrench is quiet;
-    the 2026-11-29 diagnostics show a near-constant +1.74 N unloaded bias, independent of
-    pose, yaw, and gripper width.
-
-    The bounds are one-sided. The bolt can only add weight, so the lower bound stays tight.
-    Same-state diagnostics give steps of 1.6678 to 1.7495 N, so both bounds stay tied to the
-    bolt weight and there is no need to allow an unsettled reading offset.
+    world-z wrench by about BOLT_WEIGHT_N. The bounds are asymmetric, see config.py.
     """
     skipped = {"fz_loaded": None, "fz_unloaded": None, "delta_n": None, "weight_ok": None}
     if not C.VERIFY_WEIGHT_ENABLED:
